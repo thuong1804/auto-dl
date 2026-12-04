@@ -950,3 +950,30 @@ test("saves a prompt pack on machine 1 and imports & runs it on machine 2 with z
   );
   assert.match(machine2.get("storyStatus").textContent, /Đã tải 6\/6 tệp/);
 });
+
+test("switches between automatic story mode and manual prompt mode and persists preference", async () => {
+  const run = harness();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.get("story").hidden, false);
+  assert.equal(run.get("manual").hidden, true);
+  assert.equal(run.get("modeAuto").dataset.active, "true");
+  assert.equal(run.get("modeManual").dataset.active, "false");
+
+  run.get("modeManual").callbacks.click();
+  assert.equal(run.get("story").hidden, true);
+  assert.equal(run.get("manual").hidden, false);
+  assert.equal(run.get("modeAuto").dataset.active, "false");
+  assert.equal(run.get("modeManual").dataset.active, "true");
+  assert.ok(
+    run.events.some(([event, area, values]) => event === "storage" && area === "local" && values.workMode === "manual")
+  );
+
+  run.get("modeAuto").callbacks.click();
+  assert.equal(run.get("story").hidden, false);
+  assert.equal(run.get("manual").hidden, true);
+  assert.equal(run.get("modeAuto").dataset.active, "true");
+  assert.equal(run.get("modeManual").dataset.active, "false");
+  assert.ok(
+    run.events.some(([event, area, values]) => event === "storage" && area === "local" && values.workMode === "auto")
+  );
+});

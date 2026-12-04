@@ -22,7 +22,40 @@
       <span id="connText">Đang kiểm tra kết nối…</span>
     </div>
 
-    <section id="story" class="block story" aria-labelledby="storyTitle">
+    <div class="mode-switch" role="tablist" aria-label="Chế độ tạo">
+      <button id="modeAuto" class="mode-switch__btn" type="button" role="tab" aria-selected="true" aria-controls="story" data-mode="auto" data-active="true">
+        ✨ Tạo tự động
+      </button>
+      <button id="modeManual" class="mode-switch__btn" type="button" role="tab" aria-selected="false" aria-controls="manual" data-mode="manual" data-active="false">
+        📝 Thủ công từ prompt
+      </button>
+    </div>
+
+    <section id="manual" class="block manual-panel" role="tabpanel" aria-labelledby="modeManual" hidden>
+      <div class="qhead">
+        <span class="lbl">Danh sách prompt</span>
+        <span id="count" class="count">0 prompt</span>
+      </div>
+      <div class="row row--tight">
+        <button id="addPrompt" class="btn btn--primary btn--sm" type="button">➕ Thêm prompt</button>
+        <button id="clearAll" class="btn btn--ghost btn--sm" type="button">🗑 Xoá hết</button>
+        <button id="copyAll" class="btn btn--ghost btn--sm" type="button">📋 Sao chép hết</button>
+        <button id="exportTxt" class="btn btn--ghost btn--sm" type="button">💾 Xuất .txt</button>
+        <button id="uploadPrompt" class="btn btn--ghost btn--sm" type="button" title="Upload file .txt đã xuất (có cả ảnh tham chiếu)">📤 Upload prompt</button>
+        <input id="uploadFile" type="file" accept=".txt" hidden />
+      </div>
+      <p class="hint">
+        Tick vào prompt để gắn <b>ảnh tham chiếu</b> (không giới hạn số lượng) và sửa nội dung. Bấm vào chữ prompt để sửa lại.
+      </p>
+      <ul id="plist" class="plist"></ul>
+      <div class="actions manual-panel__actions">
+        <button id="start" class="btn btn--primary" type="button"><span>Bắt đầu</span></button>
+        <button id="restart" class="btn btn--ghost" type="button" title="Chạy lại toàn bộ từ prompt đầu tiên">Bắt đầu lại từ đầu</button>
+        <button id="stop" class="btn btn--danger" type="button" disabled>Dừng</button>
+      </div>
+    </section>
+
+    <section id="story" class="block story" role="tabpanel" aria-labelledby="modeAuto">
       <div class="story__head">
         <h2 id="storyTitle" class="story__title">Tạo tự động từ SOP &amp; Kịch bản</h2>
         <button id="storyImportPack" class="btn btn--ghost btn--sm" type="button" title="Nạp bộ prompt đã lưu (.json hoặc .md) để chạy lại trên máy khác không cần gọi AI">📂 Nạp bộ prompt</button>
@@ -174,32 +207,6 @@
       <div class="pbar"><div id="pfill" class="pfill"></div></div>
       <ul id="queue" class="queue"></ul>
     </section>
-
-    <details class="block manual-box">
-      <summary class="manual-box__summary">
-        <span>Chạy danh sách prompt thủ công</span>
-        <span id="count" class="count">0 prompt</span>
-      </summary>
-      <div class="manual-box__body">
-        <div class="row row--tight">
-          <button id="addPrompt" class="btn btn--primary btn--sm">➕ Thêm prompt</button>
-          <button id="clearAll" class="btn btn--ghost btn--sm">🗑 Xoá hết</button>
-          <button id="copyAll" class="btn btn--ghost btn--sm">📋 Sao chép hết</button>
-          <button id="exportTxt" class="btn btn--ghost btn--sm">💾 Xuất .txt</button>
-          <button id="uploadPrompt" class="btn btn--ghost btn--sm" title="Upload file .txt đã xuất (có cả ảnh tham chiếu)">📤 Upload prompt</button>
-          <input id="uploadFile" type="file" accept=".txt" hidden />
-        </div>
-        <p class="hint">
-          Tick vào prompt để gắn <b>ảnh tham chiếu</b> (không giới hạn số lượng) và sửa nội dung. Bấm vào chữ prompt để sửa lại.
-        </p>
-        <ul id="plist" class="plist"></ul>
-        <div class="actions manual-box__actions">
-          <button id="start" class="btn btn--primary"><span>Bắt đầu</span></button>
-          <button id="restart" class="btn btn--ghost" title="Chạy lại toàn bộ từ prompt đầu tiên">Bắt đầu lại từ đầu</button>
-          <button id="stop" class="btn btn--danger" disabled>Dừng</button>
-        </div>
-      </div>
-    </details>
 
     <!-- Form thêm prompt -->
     <div id="modal" class="modal" hidden>

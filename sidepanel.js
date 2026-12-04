@@ -12,6 +12,10 @@ const FLOW_MEDIA_HOSTS = new Set([
   "lh3.googleusercontent.com",
 ]);
 const els = {
+  modeAuto: $("modeAuto"),
+  modeManual: $("modeManual"),
+  storyPanel: $("story"),
+  manualPanel: $("manual"),
   storyMarkdown: $("storyMarkdown"),
   storyScript: $("storyScript"),
   storyEngine: $("storyEngine"),
@@ -87,6 +91,25 @@ let storyController = null;
 let preparedStory = null;
 let diagLogs = [];
 let items = []; // [{raw, prompt, mediaType, timeRange, fileTimestamp, status}]
+let workMode = "auto"; // "auto" | "manual"
+
+function setWorkMode(mode, { persist = true } = {}) {
+  workMode = mode === "manual" ? "manual" : "auto";
+  const isAuto = workMode === "auto";
+  if (els.storyPanel) els.storyPanel.hidden = !isAuto;
+  if (els.manualPanel) els.manualPanel.hidden = isAuto;
+  if (els.modeAuto) {
+    if (els.modeAuto.dataset) els.modeAuto.dataset.active = String(isAuto);
+    els.modeAuto.setAttribute?.("aria-selected", String(isAuto));
+  }
+  if (els.modeManual) {
+    if (els.modeManual.dataset) els.modeManual.dataset.active = String(!isAuto);
+    els.modeManual.setAttribute?.("aria-selected", String(!isAuto));
+  }
+  if (persist) {
+    chrome.storage.local.set({ workMode });
+  }
+}
 
 const ROLE_LABELS = {
   character: "Nhân vật",
@@ -338,6 +361,13 @@ async function loadSettings() {
       // Bỏ qua nếu dữ liệu lưu cũ không tương thích.
     }
   }
+  const initialMode =
+    s.workMode === "manual" || s.workMode === "auto"
+      ? s.workMode
+      : promptList.length > 0 && !s.lastStoryPack
+        ? "manual"
+        : "auto";
+  setWorkMode(initialMode, { persist: false });
   renderPromptList();
   syncRunControls();
 }
@@ -2005,6 +2035,8 @@ async function loadGeminiModels() {
   }
 }
 
+els.modeAuto?.addEventListener("click", () => setWorkMode("auto"));
+els.modeManual?.addEventListener("click", () => setWorkMode("manual"));
 els.stop.addEventListener("click", stop);
 els.storyEngine.addEventListener("change", syncRunControls);
 els.storyRememberKey?.addEventListener("change", saveGeminiKeyPreference);

@@ -70,6 +70,52 @@ body {
   100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
 }
 
+/* ---- Mode switch (Tạo tự động / Thủ công từ prompt) ---- */
+.mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.mode-switch__btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 10px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+.mode-switch__btn:hover:not([data-active="true"]) {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+.mode-switch__btn[data-active="true"] {
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 6px 16px -8px var(--accent);
+}
+.mode-switch__btn:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 2px;
+}
+
+.manual-panel {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.manual-panel__actions { margin: 12px 0 0; flex-wrap: wrap; }
+.manual-panel[hidden], .story[hidden] { display: none; }
+
 /* ---- Blocks ---- */
 .block { margin-bottom: 14px; }
 .lbl { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
@@ -288,25 +334,6 @@ textarea:focus, input:focus, .story select:focus {
 .pvitem .time { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pvitem .time--warn { color: var(--amber); font-weight: 600; }
 .preview__actions { margin: 12px 0 0; flex-wrap: wrap; }
-
-/* ---- Danh sách prompt thủ công (thu gọn) ---- */
-.manual-box {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel);
-  padding: 8px 12px;
-}
-.manual-box__summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.manual-box__summary::marker { color: var(--accent-2); }
-.manual-box__body { margin-top: 10px; }
-.manual-box__actions { margin: 10px 0 0; }
 
 /* ---- Buttons ---- */
 .btn {
