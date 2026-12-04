@@ -808,64 +808,58 @@ async function submitPromptReliably(input, disabledBefore) {
   return false;
 }
 
-// Tìm thẻ (card) chứa 1 <video>: leo lên tới tổ tiên lớn nhất còn chỉ chứa ≤ 2 ảnh và không chứa video khác
-function videoCardRoot(video) {
-  let best = video.parentElement || video;
-  let el = video.parentElement;
-  for (let depth = 0; depth < 10 && el && el !== document.body; depth++) {
-    if (el.querySelectorAll("video").length > 1) break;
-    if (el.querySelectorAll("img").length > 2) break;
-    best = el;
-    el = el.parentElement;
-  }
-  return best;
+const MEDIA_TILE_ID_SELECTOR = "[data-media-id], [data-tile-id]";
+const VIDEO_TILE_SELECTOR = "flow-video-tile, flow-scene-tile, flow-a2ui-video-option";
+const VIDEO_BADGE = /^(?:\d+:\d{2}|videocam|play_arrow|movie)$/i;
+let videoCards = new WeakMap();
+const videoTileKeys = new Set();
+const videoPosters = new Set();
+let preSubmitImages = null;
+
+function mediaTileKey(media) {
+  const tile = media.closest(MEDIA_TILE_ID_SELECTOR);
+  const mediaId = tile?.getAttribute("data-media-id");
+  const tileId = tile?.getAttribute("data-tile-id");
+  if (mediaId) return `media:${mediaId}`;
+  return tileId ? `tile:${tileId}` : "";
 }
 
-function getVideoRoots() {
-  if (!window.__h2dev_flow_video_roots) window.__h2dev_flow_video_roots = new Set();
-  return window.__h2dev_flow_video_roots;
+function mediaCard(media) {
+  return media.closest(`${MEDIA_TILE_ID_SELECTOR}, flow-tile-container`) ||
+    media.closest('button, [role="button"], a, article') ||
+    (media.parentElement === document.body ? null : media.parentElement);
 }
 
-// Ghi nhớ thẻ của video đã thấy: poster của nó sau này có đổi src cũng không bị nhận nhầm là ảnh mới
+// Ghi nhớ thẻ và poster kể cả khi Flow tháo thẻ <video> ra khỏi lưới.
 function registerVideoCard(video) {
-  try {
-    getVideoRoots().add(videoCardRoot(video));
-  } catch (_) {}
+  const card = mediaCard(video);
+  const key = mediaTileKey(video);
+  if (card) videoCards.set(card, key);
+  if (key) videoTileKeys.add(key);
+  markSeen(videoPosters, video.poster);
 }
 
-// Kiểm tra xem <img> có nằm trong thẻ của một VIDEO (poster/thumbnail) không
-function isInsideVideoCard(img) {
-  // 1) thẻ của mọi <video> đang có + các thẻ video đã ghi nhớ
-  try {
-    const roots = getVideoRoots();
-    for (const r of [...roots]) if (!r.isConnected) roots.delete(r);
-    for (const v of document.querySelectorAll("video")) roots.add(videoCardRoot(v));
-    for (const r of roots) if (r.contains(img)) return true;
-  } catch (_) {}
-  // 2) Ảnh poster/khung hình luôn nằm đè lên (hoặc cạnh) thẻ <video>: nếu tâm ảnh rơi vào vùng một <video> thì bỏ
-  try {
-    const ir = img.getBoundingClientRect();
-    const cx = ir.left + ir.width / 2;
-    const cy = ir.top + ir.height / 2;
-    for (const v of document.querySelectorAll("video")) {
-      const vr = v.getBoundingClientRect();
-      if (vr.width < 2 || vr.height < 2) continue;
-      if (cx >= vr.left && cx <= vr.right && cy >= vr.top && cy <= vr.bottom) return true;
-    }
-  } catch (_) {}
-  let el = img.parentElement;
-  for (let depth = 0; depth < 8 && el && el !== document.body; depth++) {
-    // Dừng nếu đã leo lên tới container chứa nhiều thẻ (lưới)
-    if (el.querySelectorAll("img").length > 3) break;
-    if (el.querySelector("video")) return true;
-    const txt = (el.textContent || "").trim();
-    // Thẻ video trên Flow thường có badge thời lượng kiểu "0:08" hoặc icon videocam/play_arrow
-    if (/\b\d:\d{2}\b/.test(txt) || /\b(?:videocam|play_arrow|movie)\b/i.test(txt)) {
-      return true;
-    }
-    el = el.parentElement;
-  }
-  return false;
+function isInsideVideoCard(img, videos) {
+  const tile = img.closest(`flow-image-tile, ${VIDEO_TILE_SELECTOR}`);
+  if (tile) return !tile.matches("flow-image-tile");
+
+  const card = mediaCard(img);
+  const key = mediaTileKey(img);
+  if (videoTileKeys.has(key) || (card && videoCards.get(card) === key)) return true;
+  if (isSeen(videoPosters, srcKey(img))) return true;
+
+  // Dự phòng cho giao diện cũ: kiểm tra badge trong thẻ gần nhất.
+  const labels = card?.querySelectorAll("span, i, mat-icon, time") || [];
+  if ([...labels].some((label) => VIDEO_BADGE.test(label.textContent.trim()))) return true;
+
+  const ir = img.getBoundingClientRect();
+  const cx = ir.left + ir.width / 2;
+  const cy = ir.top + ir.height / 2;
+  return videos.some((video) => {
+    const vr = video.getBoundingClientRect();
+    return vr.width >= 2 && vr.height >= 2 &&
+      cx >= vr.left && cx <= vr.right && cy >= vr.top && cy <= vr.bottom;
+  });
 }
 
 // ---------- 4. Lấy danh sách ảnh / video đã hoàn thành ----------
@@ -884,7 +878,9 @@ function getAllLargeImages() {
 }
 
 function getCompletedImages() {
-  return getAllLargeImages().filter((img) => !isInsideVideoCard(img));
+  const videos = [...document.querySelectorAll("video")];
+  for (const video of videos) registerVideoCard(video);
+  return getAllLargeImages().filter((img) => !isInsideVideoCard(img, videos));
 }
 
 function getCompletedVideos() {
@@ -900,11 +896,40 @@ function getCompletedVideos() {
   });
 }
 
+function snapshotImages(seenImages) {
+  const elements = new WeakMap();
+  const tileKeys = new Set();
+  for (const tile of document.querySelectorAll(MEDIA_TILE_ID_SELECTOR)) {
+    const key = mediaTileKey(tile);
+    if (key) tileKeys.add(key);
+  }
+  // Ảnh cũ có thể chưa tải xong hoặc được đổi URL sau khi gửi prompt.
+  for (const img of document.querySelectorAll("img")) {
+    elements.set(img, mediaTileKey(img));
+    markSeen(seenImages, srcKey(img));
+  }
+  return { elements, tileKeys };
+}
+
 function snapshotCurrentMedia() {
-  const seenImgs = getSeenImages();
+  const baseline = snapshotImages(getSeenImages());
   const seenVids = getSeenVideos();
-  for (const img of getAllLargeImages()) markSeen(seenImgs, srcKey(img));
-  for (const vid of getCompletedVideos()) markSeen(seenVids, videoSrcKey(vid));
+  for (const video of getCompletedVideos()) {
+    markSeen(seenVids, videoSrcKey(video));
+    registerVideoCard(video);
+  }
+  return baseline;
+}
+
+function isNewImage(img, seenImages, baseline) {
+  if (isSeen(seenImages, srcKey(img))) return false;
+  if (!baseline) return true;
+  const key = mediaTileKey(img);
+  if (baseline.tileKeys.has(key)) return false;
+  if (!baseline.elements.has(img)) return true;
+  // Lưới có thể tái sử dụng phần tử khi chuyển sang một thẻ có ID khác.
+  const previousKey = baseline.elements.get(img);
+  return Boolean(previousKey && key && previousKey !== key);
 }
 
 function triggerHover(el) {
@@ -937,7 +962,7 @@ function pageShowsFailure() {
 }
 const MAX_FAILURE_PAUSE_MS = 30 * 60 * 1000;
 
-async function waitForNewImage(seenImages) {
+async function waitForNewImage(seenImages, baseline) {
   const start = Date.now();
   let pausedMs = 0;
   let lastTick = start;
@@ -957,13 +982,13 @@ async function waitForNewImage(seenImages) {
     const elapsedMs = Date.now() - start - pausedMs;
     if (elapsedMs >= CONFIG.minGenerateImageMs) {
       const all = getCompletedImages();
-      const fresh = all.filter((i) => !isSeen(seenImages, srcKey(i)));
-      if (fresh.length) {
-        const newest = fresh[0];
+      const newest = all.find((img) => isNewImage(img, seenImages, baseline));
+      if (newest) {
         const initialSrc = srcKey(newest);
         await sleep(CONFIG.settleMs); // chờ ảnh load đủ
-        const finalSrc = srcKey(newest) || initialSrc;
-        if (!isSeen(seenImages, finalSrc)) {
+        if (STOP) return { stopped: true };
+        if (getCompletedImages().includes(newest) && isNewImage(newest, seenImages, baseline)) {
+          const finalSrc = srcKey(newest);
           markSeen(seenImages, initialSrc);
           markSeen(seenImages, finalSrc);
           console.log("[h2dev_flow] ✓✓ Thấy ảnh mới! Đang tải:", finalSrc.slice(0, 70));
@@ -1011,17 +1036,8 @@ async function waitForNewVideo(seenVideos, seenImages) {
         if (!isSeen(seenVideos, finalSrc)) {
           markSeen(seenVideos, initialSrc);
           markSeen(seenVideos, finalSrc);
-          // Đánh dấu luôn ảnh poster nằm cùng thẻ video này để prompt [IMAGE] sau không tải nhầm
-          const card = newest.closest('[role="button"], a, article') || newest.parentElement;
-          if (card) {
-            card.querySelectorAll("img").forEach((img) => markSeen(imgSeen, srcKey(img)));
-          }
-          // Ghi nhận lại toàn bộ ảnh hiện có (poster/khung hình video có thể đổi src muộn) để KHÔNG tải nhầm thành ảnh
-          snapshotCurrentMedia();
           registerVideoCard(newest);
-          await sleep(1500);
           snapshotCurrentMedia();
-          registerVideoCard(newest);
           console.log("[h2dev_flow] ✓✓ Thấy video mới! Đang tải:", finalSrc.slice(0, 70));
           return { video: newest, src: finalSrc };
         }
@@ -1073,7 +1089,8 @@ async function runOne(prompt) {
   }
   console.log("[h2dev_flow] ✓ Ô prompt:", input.tagName, input.getAttribute("role"));
 
-  const baseline = new Set(getCompletedImages().map(srcKey));
+  const seenImages = new Set();
+  const baseline = snapshotImages(seenImages);
   const disabledBefore = new Set(
     [...document.querySelectorAll('button, [role="button"]')].filter((b) =>
       isBtnDisabled(b)
@@ -1108,7 +1125,7 @@ async function runOne(prompt) {
   }
 
   // chờ ảnh mới
-  const res = await waitForNewImage(baseline);
+  const res = await waitForNewImage(seenImages, baseline);
   if (res.stopped) return { ok: false, stopped: true };
   if (res.timeout) return { ok: false, timeout: true };
   return { ok: true, src: res.src };
@@ -1155,8 +1172,10 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
       STOP = false;
       window.__h2dev_flow_seen_images = new Set();
       window.__h2dev_flow_seen_videos = new Set();
-      window.__h2dev_flow_video_roots = new Set();
-      snapshotCurrentMedia();
+      videoCards = new WeakMap();
+      videoTileKeys.clear();
+      videoPosters.clear();
+      preSubmitImages = snapshotCurrentMedia();
       sendResponse({ ok: true });
       return;
     }
@@ -1276,7 +1295,7 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
             return;
           }
           const r = input.getBoundingClientRect();
-          snapshotCurrentMedia();
+          preSubmitImages = snapshotCurrentMedia();
           sendResponse({
             ok: true,
             x: Math.round(r.left + r.width / 2),
@@ -1295,7 +1314,7 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
       const waiter =
         mediaType === "video"
           ? waitForNewVideo(getSeenVideos(), getSeenImages())
-          : waitForNewImage(getSeenImages());
+          : waitForNewImage(getSeenImages(), preSubmitImages);
       waiter
         .then((res) => {
           if (res.stopped) sendResponse({ ok: false, stopped: true });
