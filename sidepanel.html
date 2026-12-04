@@ -23,7 +23,11 @@
     </div>
 
     <section id="story" class="block story" aria-labelledby="storyTitle">
-      <h2 id="storyTitle" class="story__title">Tạo tự động từ SOP &amp; Kịch bản</h2>
+      <div class="story__head">
+        <h2 id="storyTitle" class="story__title">Tạo tự động từ SOP &amp; Kịch bản</h2>
+        <button id="storyImportPack" class="btn btn--ghost btn--sm" type="button" title="Nạp bộ prompt đã lưu (.json hoặc .md) để chạy lại trên máy khác không cần gọi AI">📂 Nạp bộ prompt</button>
+        <input id="storyImportFile" type="file" accept=".json,.md,.markdown,.txt,application/json,text/markdown" hidden />
+      </div>
 
       <div class="story__field">
         <label class="lbl" for="storyMarkdown">1. File SOP hoặc kịch bản (.md)</label>
@@ -101,6 +105,7 @@
             <h3 id="previewTitle" class="preview__title">Kế hoạch kịch bản</h3>
             <div id="previewMeta" class="preview__meta"></div>
           </div>
+          <button id="storyClearPreview" class="btn btn--ghost btn--sm" type="button" title="Đóng kế hoạch đang xem">✕</button>
         </div>
 
         <div id="previewWarnings" class="preview__warnings" hidden></div>
@@ -123,7 +128,8 @@
 
         <div class="actions preview__actions">
           <button id="storyExecute" class="btn btn--primary" type="button">▶ Chạy trên Flow</button>
-          <button id="storyExportMd" class="btn btn--ghost" type="button">💾 Tải kế hoạch .md</button>
+          <button id="storyExportPack" class="btn btn--ghost btn--sm" type="button" title="Lưu toàn bộ prompt ref, bối cảnh, ảnh và video ra file .json để mang sang máy khác">💾 Lưu bộ prompt (.json)</button>
+          <button id="storyExportMd" class="btn btn--ghost btn--sm" type="button" title="Xuất kế hoạch dạng Markdown đọc/sửa được">📝 Tải .md</button>
         </div>
       </div>
     </section>

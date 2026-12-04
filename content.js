@@ -1132,6 +1132,34 @@ const videoTileKeys = new Set();
 const videoPosters = new Set();
 let preSubmitImages = null;
 
+function getSeenTileKeys() {
+  if (!window.__h2dev_flow_seen_tile_keys) {
+    window.__h2dev_flow_seen_tile_keys = new Set();
+  }
+  return window.__h2dev_flow_seen_tile_keys;
+}
+
+function allTileKeys(el) {
+  if (!el) return [];
+  const keys = new Set();
+  const containers = [
+    el,
+    el.closest?.(MEDIA_TILE_ID_SELECTOR),
+    el.closest?.(FLOW_GENERATION_TILE_SELECTOR),
+  ].filter(Boolean);
+  for (const node of containers) {
+    let cur = node;
+    for (let depth = 0; cur && depth < 6; depth++, cur = cur.parentElement) {
+      const mediaId = cur.getAttribute?.("data-media-id");
+      const tileId = cur.getAttribute?.("data-tile-id");
+      if (mediaId) keys.add(`media:${mediaId}`);
+      if (tileId) keys.add(`tile:${tileId}`);
+      if (cur.matches?.(FLOW_GENERATION_TILE_SELECTOR)) break;
+    }
+  }
+  return [...keys];
+}
+
 function mediaTileKey(media) {
   const tile = media.closest(MEDIA_TILE_ID_SELECTOR);
   const mediaId = tile?.getAttribute("data-media-id");
@@ -1200,10 +1228,17 @@ function getCompletedImages() {
 }
 
 function isStoryUpload(img) {
+  const tile = img.closest("flow-grid-tile-container, flow-image-tile[aria-label], flow-tile-container") ||
+    img.closest('[data-media-id], [data-tile-id]');
+  const labels = [
+    tile?.getAttribute("aria-label"),
+    tile?.getAttribute("title"),
+    img.getAttribute("alt"),
+    img.getAttribute("title"),
+    tile?.textContent?.slice(0, 200),
+  ].filter(Boolean);
+  if (labels.some((label) => /\bflow-(?:ref|frame)-[a-z0-9-]+\b/i.test(label))) return true;
   if (!storyUploadNames.size) return false;
-  const tile = img.closest("flow-grid-tile-container, flow-image-tile[aria-label]") ||
-    img.closest('[data-media-id]');
-  const labels = [tile?.getAttribute("aria-label"), tile?.getAttribute("title"), img.getAttribute("alt")];
   return labels.some((label) => storyUploadNames.has(comparableAssetName(label)));
 }
 
@@ -1225,11 +1260,15 @@ function storyGenerationTileKey(tile) {
   return tileId ? `tile:${tileId}` : mediaTileKey(tile);
 }
 
-function renderedMediaTileKeys(keyOf = mediaTileKey) {
+function renderedMediaTileKeys(keyOf = null) {
   const tileKeys = new Set();
-  for (const tile of document.querySelectorAll(MEDIA_TILE_ID_SELECTOR)) {
-    const key = keyOf(tile);
-    if (key) tileKeys.add(key);
+  for (const tile of document.querySelectorAll(`${MEDIA_TILE_ID_SELECTOR}, ${FLOW_GENERATION_TILE_SELECTOR}`)) {
+    if (keyOf) {
+      const key = keyOf(tile);
+      if (key) tileKeys.add(key);
+    } else {
+      for (const key of allTileKeys(tile)) tileKeys.add(key);
+    }
   }
   return tileKeys;
 }
@@ -1239,7 +1278,7 @@ function snapshotImages(seenImages) {
   const tileKeys = renderedMediaTileKeys();
   // Ảnh cũ có thể chưa tải xong hoặc được đổi URL sau khi gửi prompt.
   for (const img of document.querySelectorAll("img")) {
-    elements.set(img, mediaTileKey(img));
+    elements.set(img, allTileKeys(img));
     markSeen(seenImages, srcKey(img));
   }
   return { elements, tileKeys };
@@ -1247,6 +1286,8 @@ function snapshotImages(seenImages) {
 
 function snapshotCurrentMedia() {
   const baseline = snapshotImages(getSeenImages());
+  const seenTiles = getSeenTileKeys();
+  for (const key of baseline.tileKeys) seenTiles.add(key);
   const seenVids = getSeenVideos();
   for (const video of getCompletedVideos()) {
     markSeen(seenVids, videoSrcKey(video));
@@ -1257,13 +1298,46 @@ function snapshotCurrentMedia() {
 
 function isNewImage(img, seenImages, baseline) {
   if (isSeen(seenImages, srcKey(img))) return false;
+  const keys = allTileKeys(img);
+  const seenTiles = getSeenTileKeys();
+  if (keys.some((k) => seenTiles.has(k))) return false;
   if (!baseline) return true;
-  const key = mediaTileKey(img);
-  if (baseline.tileKeys.has(key)) return false;
+  if (keys.some((k) => baseline.tileKeys.has(k))) return false;
   if (!baseline.elements.has(img)) return true;
   // Lưới có thể tái sử dụng phần tử khi chuyển sang một thẻ có ID khác.
-  const previousKey = baseline.elements.get(img);
-  return Boolean(previousKey && key && previousKey !== key);
+  const previousKeys = baseline.elements.get(img) || [];
+  return Boolean(previousKeys.length && keys.some((k) => !previousKeys.includes(k)));
+}
+
+function tilePromptMatches(el, expectedPrompt) {
+  const expected = normalizeStoryDraft(expectedPrompt);
+  if (!expected) return false;
+  const tile = el?.closest?.(FLOW_GENERATION_TILE_SELECTOR) || mediaCard(el);
+  if (!tile) return false;
+  const prefix = expected.length >= 30 ? expected.slice(0, 35) : expected;
+  const groups = [tile, ...tile.querySelectorAll('[role="group"]')];
+  return groups.some((group) => {
+    const label = group.getAttribute("aria-label");
+    const title = group.getAttribute("title");
+    const labeledBy = group.getAttribute("aria-labelledby")?.trim().split(/\s+/) || [];
+    const namedBy = labeledBy.map((id) => document.getElementById(id)?.textContent).join(" ");
+    return [label, title, namedBy, group.textContent].some((raw) => {
+      const norm = normalizeStoryDraft(raw);
+      if (!norm) return false;
+      if (norm === expected) return true;
+      if (prefix.length >= 25 && norm.includes(prefix)) return true;
+      const trimmed = norm.replace(/\.{2,}$|…$/, "").trim();
+      return trimmed.length >= 25 && expected.startsWith(trimmed);
+    });
+  });
+}
+
+function hasPromptTileOnPage(expectedPrompt) {
+  const expected = normalizeStoryDraft(expectedPrompt);
+  if (!expected) return false;
+  return [...document.querySelectorAll(FLOW_GENERATION_TILE_SELECTOR)].some((tile) =>
+    tilePromptMatches(tile, expected)
+  );
 }
 
 function triggerHover(el) {
@@ -1296,7 +1370,7 @@ function pageShowsFailure() {
 }
 const MAX_FAILURE_PAUSE_MS = 30 * 60 * 1000;
 
-async function waitForNewImage(seenImages, baseline, pauseOnFailure = true) {
+async function waitForNewImage(seenImages, baseline, pauseOnFailure = true, expectedPrompt = "") {
   const start = Date.now();
   let pausedMs = 0;
   let lastTick = start;
@@ -1316,7 +1390,15 @@ async function waitForNewImage(seenImages, baseline, pauseOnFailure = true) {
     const elapsedMs = Date.now() - start - pausedMs;
     if (elapsedMs >= CONFIG.minGenerateImageMs) {
       const all = getCompletedImages();
-      const newest = all.find((img) => isNewImage(img, seenImages, baseline));
+      const fresh = all.filter((img) => isNewImage(img, seenImages, baseline));
+      let newest = null;
+      if (expectedPrompt) {
+        const promptMatches = fresh.filter((img) => tilePromptMatches(img, expectedPrompt));
+        if (promptMatches.length) newest = promptMatches[0];
+        else if (!hasPromptTileOnPage(expectedPrompt)) newest = fresh[0] || null;
+      } else {
+        newest = fresh[0] || null;
+      }
       if (newest) {
         const initialSrc = srcKey(newest);
         await sleep(CONFIG.settleMs); // chờ ảnh load đủ
@@ -1325,8 +1407,12 @@ async function waitForNewImage(seenImages, baseline, pauseOnFailure = true) {
           const finalSrc = srcKey(newest);
           markSeen(seenImages, initialSrc);
           markSeen(seenImages, finalSrc);
+          // Đánh dấu luôn toàn bộ thẻ hiện có (kể cả ảnh thứ 2 đang tạo trong chế độ x2/x4) để lượt sau không bắt nhầm.
+          const seenTiles = getSeenTileKeys();
+          for (const key of renderedMediaTileKeys()) seenTiles.add(key);
+          for (const key of allTileKeys(newest)) seenTiles.add(key);
           console.log("[h2dev_flow] ✓✓ Thấy ảnh mới! Đang tải:", finalSrc.slice(0, 70));
-          return { img: newest, src: finalSrc };
+          return { img: newest, src: finalSrc, tileKeys: allTileKeys(newest) };
         }
       }
       const elapsed = Math.round(elapsedMs / 1000);
@@ -1510,6 +1596,7 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
       storySubmitAttempt = null;
       window.__h2dev_flow_seen_images = new Set();
       window.__h2dev_flow_seen_videos = new Set();
+      window.__h2dev_flow_seen_tile_keys = new Set();
       videoCards = new WeakMap();
       videoTileKeys.clear();
       videoPosters.clear();
@@ -1723,12 +1810,12 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
       const waiter =
         mediaType === "video"
           ? waitForNewVideo(getSeenVideos(), getSeenImages(), msg.pauseOnFailure !== false)
-          : waitForNewImage(getSeenImages(), preSubmitImages, msg.pauseOnFailure !== false);
+          : waitForNewImage(getSeenImages(), preSubmitImages, msg.pauseOnFailure !== false, msg.prompt || "");
       waiter
         .then((res) => {
           if (res.stopped) sendResponse({ ok: false, stopped: true });
           else if (res.timeout) sendResponse({ ok: false, timeout: true });
-          else sendResponse({ ok: true, src: res.src, mediaType });
+          else sendResponse({ ok: true, src: res.src, mediaType, tileKeys: res.tileKeys || [] });
         })
         .catch((e) => sendResponse({ ok: false, error: String(e) }));
       return true;

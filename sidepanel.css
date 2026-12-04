@@ -125,6 +125,12 @@ textarea:focus, input:focus, .story select:focus {
   border-radius: var(--radius);
   background: var(--panel);
 }
+.story__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .story__title { margin: 0; font-size: 15px; }
 .story__field { margin-top: 10px; }
 .story__field .hint { margin-bottom: 0; }
@@ -190,7 +196,13 @@ textarea:focus, input:focus, .story select:focus {
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.preview__head { margin-bottom: 8px; }
+.preview__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 .preview__title { margin: 0; font-size: 14px; color: var(--text); }
 .preview__meta { font-size: 11px; color: var(--accent-2); margin-top: 2px; }
 .preview__warnings {
@@ -275,7 +287,7 @@ textarea:focus, input:focus, .story select:focus {
 }
 .pvitem .time { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pvitem .time--warn { color: var(--amber); font-weight: 600; }
-.preview__actions { margin: 12px 0 0; }
+.preview__actions { margin: 12px 0 0; flex-wrap: wrap; }
 
 /* ---- Danh sách prompt thủ công (thu gọn) ---- */
 .manual-box {

@@ -382,3 +382,28 @@ test("extracts SOP v4.4 shot budget and per-shot pacing and rejects a 13-second 
   assert.match(res.reason, /Climax Confrontation \(13s\)/);
   assert.match(res.reason, /tối đa 5 giây\/cảnh/);
 });
+
+test("exports and imports a lossless portable prompt pack (.json) across machines", () => {
+  const plan = planner.validateDraft(generatedDraft, [], "", {
+    generateReferences: true,
+    duration: { minSeconds: 4, maxSeconds: 10 },
+    pacing: { minShots: 2, maxShots: 4, maxShotSeconds: 5 },
+  });
+  const pack = planner.exportPack(plan, "Linh nghe thấy tiếng gõ dưới chân cầu thang.");
+  const json = JSON.stringify(pack);
+  const { plan: restored, originalStory } = planner.importPack(json);
+
+  assert.equal(originalStory, "Linh nghe thấy tiếng gõ dưới chân cầu thang.");
+  assert.equal(restored.title, plan.title);
+  assert.equal(restored.style, plan.style);
+  assert.deepEqual(Array.from(restored.assets, (a) => a.name), Array.from(plan.assets, (a) => a.name));
+  assert.deepEqual(planner.buildQueue(restored), planner.buildQueue(plan));
+
+  // Kiểm tra pack có ảnh local: yêu cầu chọn ảnh khớp trên máy thứ 2
+  const localPlan = planner.analyzeMarkdown({ markdown: load("story-template.md"), files });
+  const localPack = JSON.stringify(planner.exportPack(localPlan));
+  assert.throws(() => planner.importPack(localPack, []), /Bộ prompt cần ảnh trên máy.*Linh\.png/);
+  const { plan: restoredLocal } = planner.importPack(localPack, files);
+  assert.equal(restoredLocal.assets.length, 2);
+  assert.equal(restoredLocal.assets[0].file, files[0]);
+});

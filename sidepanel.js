@@ -21,6 +21,8 @@ const els = {
   storyGeminiModel: $("storyGeminiModel"),
   storyLoadModels: $("storyLoadModels"),
   storyRefs: $("storyRefs"),
+  storyImportPack: $("storyImportPack"),
+  storyImportFile: $("storyImportFile"),
   storyAnalyze: $("storyAnalyze"),
   storyRun: $("storyRun"),
   storyStop: $("storyStop"),
@@ -30,6 +32,7 @@ const els = {
   storyDiagCount: $("storyDiagCount"),
   storyDownloadLog: $("storyDownloadLog"),
   storyPreview: $("storyPreview"),
+  storyClearPreview: $("storyClearPreview"),
   previewTitle: $("previewTitle"),
   previewMeta: $("previewMeta"),
   previewWarnings: $("previewWarnings"),
@@ -39,6 +42,7 @@ const els = {
   previewScenesCount: $("previewScenesCount"),
   previewScenes: $("previewScenes"),
   storyExecute: $("storyExecute"),
+  storyExportPack: $("storyExportPack"),
   storyExportMd: $("storyExportMd"),
   plist: $("plist"),
   count: $("count"),
@@ -317,6 +321,22 @@ async function loadSettings() {
       els.storyGeminiModel.appendChild(opt);
     }
     els.storyGeminiModel.value = wanted;
+  }
+  if (s.lastStoryPack && !preparedStory) {
+    try {
+      const { plan, originalStory } = StoryPlanner.importPack(s.lastStoryPack);
+      const restored = buildPreparedStory(plan, {
+        automaticStory: "",
+        hasMarkdownFile: false,
+        originalInput: originalStory,
+        fromPack: true,
+      });
+      preparedStory = restored;
+      renderStoryPreview(restored);
+      storyStatus(`Đã khôi phục bộ prompt “${plan.title}” (${restored.summary}). Bấm “Chạy trên Flow” để tiếp tục.`);
+    } catch (_) {
+      // Bỏ qua nếu dữ liệu lưu cũ không tương thích.
+    }
   }
   renderPromptList();
   syncRunControls();
@@ -734,10 +754,13 @@ function syncRunControls() {
   const busy = activeRun || storyActive;
   els.start.disabled = busy;
   els.restart.disabled = busy;
+  if (els.storyImportPack) els.storyImportPack.disabled = busy;
   if (els.storyAnalyze) els.storyAnalyze.disabled = busy;
   els.storyRun.disabled = busy;
   if (els.storyExecute) els.storyExecute.disabled = busy || !preparedStory;
+  if (els.storyExportPack) els.storyExportPack.disabled = busy || !preparedStory;
   if (els.storyExportMd) els.storyExportMd.disabled = busy || !preparedStory;
+  if (els.storyClearPreview) els.storyClearPreview.disabled = busy;
   els.storyStop.hidden = !storyActive;
   els.storyStop.disabled = !storyActive || storyController.signal.aborted;
   els.storyMarkdown.disabled = busy;
@@ -1186,6 +1209,7 @@ async function runQueue(fresh, story) {
         type: "WAIT_MEDIA",
         mediaType: items[i].mediaType,
         pauseOnFailure: !story?.automatic,
+        prompt: items[i].prompt,
       });
       diag("job.wait_media", {
         index: i + 1,
@@ -1193,6 +1217,7 @@ async function runQueue(fresh, story) {
         timeout: Boolean(resp?.timeout),
         ms: Date.now() - waitStarted,
         src: resp?.src ? String(resp.src).slice(0, 120) : "",
+        tileKeys: resp?.tileKeys || [],
         error: resp?.error || "",
       });
       if (!running) { items[i].status = "pending"; break; }
@@ -1454,15 +1479,13 @@ async function planCurrentStory(signal, { allowUnresolved = false } = {}) {
   }
   signal.throwIfAborted();
 
-  const jobs = StoryPlanner.buildQueue(plan);
-  const lint = StoryPlanner.lintPlan(plan);
-  const generatedCount = jobs.filter((job) => job.producesReference).length;
-  const total = [`${plan.scenes.length} cảnh`];
-  if (Number.isFinite(plan.durationSeconds)) total.push(`${plan.durationSeconds} giây`);
-  total.push(`${plan.characters.length} nhân vật`, `${plan.settings.length} bối cảnh`);
-  if (generatedCount) total.push(`${generatedCount} ảnh ref`);
-  const summary = total.join(" · ");
-
+  const prepared = buildPreparedStory(plan, {
+    automaticStory,
+    hasMarkdownFile: Boolean(file),
+    originalInput: automaticStory || original,
+    fromPack: false,
+  });
+  const { jobs, lint, summary } = prepared;
   const assetById = new Map(plan.assets.map((asset) => [asset.id, asset]));
   diag("plan.ready", {
     title: plan.title,
@@ -1480,22 +1503,124 @@ async function planCurrentStory(signal, { allowUnresolved = false } = {}) {
     lint,
   });
 
-  const prepared = {
+  preparedStory = prepared;
+  renderStoryPreview(prepared);
+  persistLastStoryPack(prepared);
+  return prepared;
+}
+
+function buildPreparedStory(plan, { automaticStory = "", hasMarkdownFile = false, originalInput = "", fromPack = false } = {}) {
+  const jobs = StoryPlanner.buildQueue(plan);
+  const lint = StoryPlanner.lintPlan(plan);
+  const generatedCount = jobs.filter((job) => job.producesReference).length;
+  const total = [`${plan.scenes.length} cảnh`];
+  if (Number.isFinite(plan.durationSeconds)) total.push(`${plan.durationSeconds} giây`);
+  total.push(`${plan.characters.length} nhân vật`, `${plan.settings.length} bối cảnh`);
+  if (generatedCount) total.push(`${generatedCount} ảnh ref`);
+  const summary = total.join(" · ");
+  return {
     plan,
     jobs,
     summary,
     lint,
     automaticStory,
-    hasMarkdownFile: Boolean(file),
-    originalInput: automaticStory || original,
+    hasMarkdownFile,
+    originalInput,
+    fromPack,
   };
-  preparedStory = prepared;
-  renderStoryPreview(prepared);
-  return prepared;
+}
+
+function persistLastStoryPack(prepared) {
+  if (!prepared?.plan) return;
+  const hasLocal = (prepared.plan.assets || []).some((a) => a.source === "local");
+  if (hasLocal) return;
+  try {
+    const pack = StoryPlanner.exportPack(prepared.plan, prepared.originalInput);
+    chrome.storage.local.set({ lastStoryPack: pack });
+  } catch (_) {}
+}
+
+function clearPreparedPreview() {
+  if (activeRun || storyController) return;
+  preparedStory = null;
+  renderStoryPreview(null);
+  if (chrome.storage.local.remove) chrome.storage.local.remove("lastStoryPack");
+  else chrome.storage.local.set({ lastStoryPack: null });
+  syncRunControls();
+}
+
+async function downloadStoryPack(plan, original, signal) {
+  const pack = StoryPlanner.exportPack(plan, original);
+  const text = JSON.stringify(pack, null, 2);
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
+  const title = safeName(plan.title) || "kich-ban";
+  try {
+    const id = await chrome.downloads.download({
+      url,
+      filename: `${downloadFolder()}/${title}-bo-prompt.json`,
+      conflictAction: "uniquify",
+      saveAs: false,
+    });
+    await awaitDownload(id, signal);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function exportPreparedPack() {
+  if (!preparedStory) return;
+  const controller = new AbortController();
+  try {
+    await downloadStoryPack(preparedStory.plan, preparedStory.originalInput, controller.signal);
+    storyStatus("Đã lưu bộ prompt (.json) vào thư mục tải xuống — có thể mang sang máy khác nạp lại.");
+  } catch (error) {
+    storyStatus("Không lưu được bộ prompt: " + (error.message || error), true);
+  }
+}
+
+async function importStoryPackFile(file) {
+  if (!file || activeRun || storyController) return;
+  resetDiagLog();
+  try {
+    const text = await file.text();
+    const files = Array.from(els.storyRefs.files);
+    const trimmed = text.trim();
+    const isJson = /\.json$/i.test(file.name || "") || trimmed.startsWith("{");
+    let plan;
+    let originalStory = "";
+    if (isJson) {
+      const imported = StoryPlanner.importPack(trimmed, files);
+      plan = imported.plan;
+      originalStory = imported.originalStory;
+    } else {
+      plan = StoryPlanner.analyzeMarkdown({ markdown: text, files });
+    }
+    const prepared = buildPreparedStory(plan, {
+      automaticStory: "",
+      hasMarkdownFile: true,
+      originalInput: originalStory,
+      fromPack: true,
+    });
+    preparedStory = prepared;
+    renderStoryPreview(prepared);
+    persistLastStoryPack(prepared);
+    syncRunControls();
+    diag("pack.imported", {
+      file: file.name || "",
+      format: isJson ? "json" : "markdown",
+      title: plan.title,
+      summary: prepared.summary,
+      jobs: prepared.jobs.length,
+    });
+    storyStatus(`Đã nạp bộ prompt “${plan.title}” (${prepared.summary}). Bấm “Chạy trên Flow” để tự động tạo & tải về.`);
+  } catch (error) {
+    diag("pack.import_error", error.message || String(error));
+    storyStatus(error.message || String(error), true);
+  }
 }
 
 async function runPreparedStoryCore(prepared, signal, { savePlan = false } = {}) {
-  const { plan, jobs, summary, automaticStory, originalInput } = prepared;
+  const { plan, jobs, summary, automaticStory, originalInput, fromPack } = prepared;
   if (savePlan) {
     storyStatus("Đang lưu kế hoạch Markdown…");
     await downloadStoryPlan(plan, originalInput, signal);
@@ -1504,7 +1629,7 @@ async function runPreparedStoryCore(prepared, signal, { savePlan = false } = {})
   storyStatus(`${summary}. Đang chạy ${jobs.length} lượt tạo trên Flow…`);
   const result = await run(true, {
     id: crypto.randomUUID().slice(0, 8),
-    automatic: !!automaticStory,
+    automatic: Boolean(automaticStory || fromPack),
     jobs,
     assets: new Map(plan.assets.map((asset) => [asset.id, asset])),
     frames: new Map(),
@@ -1558,7 +1683,7 @@ async function executePreparedStory() {
   const { signal } = storyController;
   syncRunControls();
   try {
-    const savePlan = Boolean(prepared.automaticStory);
+    const savePlan = !prepared.fromPack && Boolean(prepared.automaticStory);
     await runPreparedStoryCore(prepared, signal, { savePlan });
   } catch (error) {
     diag("execute.error", error.message || String(error));
@@ -1893,8 +2018,19 @@ els.storyLoadModels?.addEventListener("click", loadGeminiModels);
 els.storyMarkdown?.addEventListener("change", invalidatePreparedStory);
 els.storyScript?.addEventListener("input", invalidatePreparedStory);
 els.storyRefs?.addEventListener("change", invalidatePreparedStory);
+els.storyImportPack?.addEventListener("click", () => {
+  if (activeRun || storyController) return;
+  els.storyImportFile?.click();
+});
+els.storyImportFile?.addEventListener("change", (e) => {
+  const f = e.target.files?.[0];
+  if (e.target) e.target.value = "";
+  if (f) return importStoryPackFile(f);
+});
+els.storyClearPreview?.addEventListener("click", clearPreparedPreview);
 els.storyAnalyze?.addEventListener("click", analyzeStoryPreview);
 els.storyExecute?.addEventListener("click", executePreparedStory);
+els.storyExportPack?.addEventListener("click", exportPreparedPack);
 els.storyExportMd?.addEventListener("click", exportPreparedPlan);
 els.storyDownloadLog?.addEventListener("click", downloadDiagLog);
 els.storyRun.addEventListener("click", startStory);

@@ -971,9 +971,139 @@ const StoryPlanner = (() => {
     return `${lines.join("\n")}\n`;
   }
 
+  function exportPack(plan, originalStory = "") {
+    if (!plan || !Array.isArray(plan.scenes) || !plan.scenes.length) {
+      throw new Error("Chưa có bộ prompt hợp lệ để lưu.");
+    }
+    return {
+      format: "h2dev-flow-story-pack",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      originalStory: String(originalStory || ""),
+      plan: {
+        title: clean(plan.title) || "Kịch bản",
+        style: typeof plan.style === "string" ? plan.style : "",
+        characters: Array.isArray(plan.characters) ? plan.characters.map(clean).filter(Boolean) : [],
+        settings: Array.isArray(plan.settings) ? plan.settings.map(clean).filter(Boolean) : [],
+        ...(plan.duration ? { duration: { ...plan.duration } } : {}),
+        ...(plan.pacing ? { pacing: { ...plan.pacing } } : {}),
+        ...(Number.isFinite(plan.durationSeconds) ? { durationSeconds: plan.durationSeconds } : {}),
+        assets: (plan.assets || []).map((asset) => ({
+          id: asset.id,
+          name: asset.name,
+          source: asset.source,
+          ...(asset.role ? { role: asset.role } : {}),
+          ...(asset.prompt ? { prompt: asset.prompt } : {}),
+          ...(Array.isArray(asset.referenceIds) ? { referenceIds: [...asset.referenceIds] } : {}),
+        })),
+        scenes: plan.scenes.map((scene) => ({
+          title: scene.title,
+          mediaType: scene.mediaType,
+          startTime: scene.startTime || "",
+          endTime: scene.endTime || "",
+          imagePrompt: scene.imagePrompt,
+          videoPrompt: scene.videoPrompt || "",
+          assetIds: [...(scene.assetIds || [])],
+          ...(scene.missingReferences?.length ? { missingReferences: [...scene.missingReferences] } : {}),
+        })),
+      },
+    };
+  }
+
+  function importPack(raw, files = []) {
+    let parsed = raw;
+    if (typeof raw === "string") {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error("Tệp bộ prompt JSON không đúng định dạng.");
+      }
+    }
+    if (!parsed || parsed.format !== "h2dev-flow-story-pack" || !parsed.plan ||
+        !Array.isArray(parsed.plan.scenes) || !parsed.plan.scenes.length) {
+      throw new Error("Tệp không phải bộ prompt hợp lệ của h2dev_flow.");
+    }
+    const src = parsed.plan;
+    const localInventory = makeInventory(files);
+    const knownIds = new Set();
+    const assets = [];
+    const missingLocal = [];
+
+    for (const entry of Array.isArray(src.assets) ? src.assets : []) {
+      if (!entry || typeof entry.id !== "string" || !clean(entry.id) ||
+          typeof entry.name !== "string" || !clean(entry.name) ||
+          !["generated", "library", "local"].includes(entry.source)) {
+        throw new Error("Danh sách ảnh tham chiếu trong bộ prompt không hợp lệ.");
+      }
+      if (knownIds.has(entry.id)) throw new Error(`Trùng mã ảnh tham chiếu “${entry.id}”.`);
+      if (entry.source === "generated") {
+        if (!clean(entry.prompt) || !Object.hasOwn(referenceRoles, entry.role)) {
+          throw new Error(`Ảnh ref “${entry.name}” thiếu loại hoặc prompt.`);
+        }
+        const refIds = Array.isArray(entry.referenceIds) ? [...new Set(entry.referenceIds)] : [];
+        for (const depId of refIds) {
+          if (!knownIds.has(depId)) {
+            throw new Error(`Ảnh ref “${entry.name}” cần ảnh nguồn “${depId}” được khai báo trước.`);
+          }
+        }
+        assets.push({
+          id: entry.id,
+          name: clean(entry.name),
+          source: "generated",
+          role: entry.role,
+          prompt: clean(entry.prompt),
+          referenceIds: refIds,
+        });
+      } else if (entry.source === "library") {
+        assets.push({ id: entry.id, name: clean(entry.name), source: "library" });
+      } else {
+        const match = localInventory.assets.find((a) =>
+          nameKey(a.name) === nameKey(entry.name) || fold(a.name) === fold(entry.name)
+        );
+        if (!match) {
+          missingLocal.push(entry.name);
+        } else {
+          assets.push({ id: entry.id, name: match.name, source: "local", file: match.file });
+        }
+      }
+      knownIds.add(entry.id);
+    }
+
+    if (missingLocal.length) {
+      throw new Error(
+        `Bộ prompt cần ảnh trên máy: ${missingLocal.map((n) => `“${n}”`).join(", ")}. ` +
+        `Hãy chọn các ảnh này ở mục “Ảnh tham chiếu có sẵn” rồi nạp lại.`
+      );
+    }
+
+    const scenes = src.scenes.map((scene, index) => ({
+      ...validateScene(scene, index, knownIds),
+      ...(Array.isArray(scene.missingReferences) && scene.missingReferences.length
+        ? { missingReferences: scene.missingReferences.map(clean).filter(Boolean) }
+        : {}),
+    }));
+    const timeline = validateTimelineDuration(scenes, null, null);
+    const plan = {
+      title: clean(src.title) || "Kịch bản",
+      style: typeof src.style === "string" ? clean(src.style) : "",
+      characters: Array.isArray(src.characters) ? src.characters.map(clean).filter(Boolean) : [],
+      settings: Array.isArray(src.settings) ? src.settings.map(clean).filter(Boolean) : [],
+      assets,
+      ...(src.duration && Number.isFinite(src.duration.minSeconds) && Number.isFinite(src.duration.maxSeconds)
+        ? { duration: { minSeconds: src.duration.minSeconds, maxSeconds: src.duration.maxSeconds } }
+        : {}),
+      ...(src.pacing && typeof src.pacing === "object" ? { pacing: { ...src.pacing } } : {}),
+      ...(timeline.ok && timeline.actualSeconds !== null
+        ? { durationSeconds: timeline.actualSeconds }
+        : Number.isFinite(src.durationSeconds) ? { durationSeconds: src.durationSeconds } : {}),
+      scenes,
+    };
+    return { plan, originalStory: typeof parsed.originalStory === "string" ? parsed.originalStory : "" };
+  }
+
   return {
     analyzeMarkdown, extractDurationRequirement, extractPacingRequirement,
     validateTimelineDuration, validateDraft, buildQueue, formatMarkdown,
-    lintPlan, normalizeRefName,
+    exportPack, importPack, lintPlan, normalizeRefName,
   };
 })();

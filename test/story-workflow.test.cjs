@@ -257,7 +257,11 @@ function harness({
     start: () => get("storyRun").callbacks.click(),
     analyze: () => get("storyAnalyze").callbacks.click(),
     execute: () => get("storyExecute").callbacks.click(),
+    exportPack: () => get("storyExportPack").callbacks.click(),
     exportMd: () => get("storyExportMd").callbacks.click(),
+    importFile: (name, text) => get("storyImportFile").callbacks.change({
+      target: { files: [{ name, text: async () => text }], value: "" },
+    }),
     downloadLog: () => get("storyDownloadLog").callbacks.click(),
   };
 }
@@ -893,4 +897,56 @@ test("replans automatically when Gemini stretches a shot to 13 seconds against S
   assert.match(requests[1].timelineFeedback, /Climax Confrontation \(13s\)/);
   assert.equal(h.get("storyPreview").hidden, false);
   assert.equal(h.get("previewScenesCount").textContent, "16 cảnh");
+});
+
+test("saves a prompt pack on machine 1 and imports & runs it on machine 2 with zero AI calls", async () => {
+  // Máy 1: phân tích bằng Gemini rồi lưu bộ prompt (.json)
+  const machine1 = harness({
+    source: null,
+    original: scriptOnlyOriginal,
+    files: [],
+    engine: "gemini",
+    apiKey: "machine-1-only-key",
+    geminiFetch: () => Response.json({
+      candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(scriptOnlyDraft) }] } }],
+    }),
+  });
+  await machine1.analyze();
+  await machine1.exportPack();
+  const packDownload = machine1.events.find(([event, , filename]) =>
+    event === "download" && filename.endsWith("-bo-prompt.json")
+  );
+  assert.ok(packDownload, "should download portable .json prompt pack");
+  const packJson = machine1.events.find(([event, text]) =>
+    event === "markdown" && text.includes('"h2dev-flow-story-pack"')
+  )?.[1];
+  assert.ok(packJson, "exported .json content should be present");
+
+  // Máy 2: KHÔNG API key, KHÔNG SOP, KHÔNG kịch bản -> nạp file .json và chạy thẳng trên Flow
+  const mediaResults = [portrait, stairwell, reverse, still, motion, closeUp];
+  const machine2 = harness({
+    source: null,
+    original: "",
+    files: [],
+    engine: "gemini",
+    apiKey: "",
+    mediaResults,
+    imageData: { [portrait]: portraitData, [stairwell]: stairwellData, [reverse]: reverseData },
+  });
+  await machine2.importFile("The-stairwell-bo-prompt.json", packJson);
+  assert.equal(machine2.get("storyPreview").hidden, false);
+  assert.equal(machine2.get("previewTitle").textContent, "The stairwell");
+  assert.equal(machine2.events.some(([event]) => event === "gemini-fetch"), false);
+
+  await machine2.execute();
+  assert.equal(machine2.events.some(([event]) => event === "gemini-fetch"), false);
+  assert.deepEqual(
+    machine2.events.filter(([event]) => event === "download").map(([, url]) => url),
+    mediaResults
+  );
+  assert.deepEqual(
+    machine2.events.filter(([event]) => event === "upload").map(([, , data]) => data),
+    [stairwellData, portraitData, reverseData, frameData]
+  );
+  assert.match(machine2.get("storyStatus").textContent, /Đã tải 6\/6 tệp/);
 });
