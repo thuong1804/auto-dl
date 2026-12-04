@@ -4,7 +4,13 @@
   "version": "1.0.0",
   "description": "Nạp hàng loạt prompt và tự động sinh ảnh trên Google Flow, tự tải về. Bản khung mã nguồn mở cho cộng đồng.",
   "permissions": ["sidePanel", "downloads", "storage", "tabs", "scripting", "debugger"],
-  "host_permissions": ["https://labs.google/*", "https://flow.google.com/*"],
+  "host_permissions": [
+    "https://labs.google/*",
+    "https://flow.google.com/*",
+    "https://flow-content.google/*",
+    "https://lh3.googleusercontent.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },

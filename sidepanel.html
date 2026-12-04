@@ -22,23 +22,110 @@
       <span id="connText">Đang kiểm tra kết nối…</span>
     </div>
 
-    <section class="block">
-      <div class="qhead">
-        <span class="lbl">Danh sách prompt</span>
-        <span id="count" class="count">0 prompt</span>
+    <section id="story" class="block story" aria-labelledby="storyTitle">
+      <h2 id="storyTitle" class="story__title">Tạo tự động từ SOP &amp; Kịch bản</h2>
+
+      <div class="story__field">
+        <label class="lbl" for="storyMarkdown">1. File SOP hoặc kịch bản (.md)</label>
+        <input id="storyMarkdown" type="file" accept=".md,.markdown,text/markdown" />
+        <p class="hint">Chọn file Master SOP (.md) hoặc file kịch bản đã chia cảnh (có Lock Kit / Ref List / Cảnh).</p>
       </div>
-      <div class="row row--tight">
-        <button id="addPrompt" class="btn btn--primary btn--sm">➕ Thêm prompt</button>
-        <button id="clearAll" class="btn btn--ghost btn--sm">🗑 Xoá hết</button>
-        <button id="copyAll" class="btn btn--ghost btn--sm">📋 Sao chép hết</button>
-        <button id="exportTxt" class="btn btn--ghost btn--sm">💾 Xuất .txt</button>
-        <button id="uploadPrompt" class="btn btn--ghost btn--sm" title="Upload file .txt đã xuất (có cả ảnh tham chiếu)">📤 Upload prompt</button>
-        <input id="uploadFile" type="file" accept=".txt" hidden />
+
+      <div class="story__field">
+        <label class="lbl" for="storyScript">2. Kịch bản câu chuyện</label>
+        <textarea id="storyScript" rows="5" placeholder="Dán kịch bản câu chuyện của bạn…" aria-describedby="storyScriptHint"></textarea>
+        <p id="storyScriptHint" class="hint">Dán câu chuyện gốc vào đây. Nếu file .md đã chia sẵn cảnh &amp; prompt thì có thể để trống.</p>
       </div>
-      <p class="hint">
-        Tick vào prompt để gắn <b>ảnh tham chiếu</b> (không giới hạn số lượng) và sửa nội dung. Bấm vào chữ prompt để sửa lại.
-      </p>
-      <ul id="plist" class="plist"></ul>
+
+      <div class="story__field">
+        <label class="lbl" for="storyEngine">3. AI phân tích</label>
+        <select id="storyEngine">
+          <option value="gemini" selected>Gemini API (dùng key — khuyên dùng cho SOP dài)</option>
+          <option value="local">Gemini Nano (trên máy)</option>
+        </select>
+      </div>
+
+      <div id="storyGeminiKeyPanel" class="story__field">
+        <label class="lbl" for="storyGeminiKey">Gemini API key</label>
+        <input id="storyGeminiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Dán API key từ Google AI Studio…" aria-describedby="storyGeminiKeyHint" />
+        <label class="remember-key" for="storyRememberKey">
+          <input id="storyRememberKey" type="checkbox" />
+          <span>Nhớ key trên máy này</span>
+        </label>
+        <div class="story__field">
+          <label class="lbl" for="storyGeminiModel">Model Gemini</label>
+          <div class="row row--tight model-row">
+            <select id="storyGeminiModel">
+              <option value="auto" selected>Tự động (3.5 Flash-Lite → 3.8 Flash)</option>
+              <option value="gemini-3.8-flash">Gemini 3.8 Flash (bỏ qua 3.5 Flash-Lite)</option>
+              <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+              <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash-Lite</option>
+              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+            </select>
+            <button id="storyLoadModels" class="btn btn--ghost btn--sm" type="button" title="Lấy danh sách model khả dụng trên API key của bạn">↻ DS model</button>
+          </div>
+          <p class="hint">Nếu 3.5 Flash-Lite hay bị quá tải (503), hãy đổi sang model khác hoặc bấm “↻ DS model”.</p>
+        </div>
+        <p id="storyGeminiKeyHint" class="hint">
+          Mặc định key chỉ giữ trong bảng điều khiển đang mở. Gemini nhận kịch bản, các phần lập cảnh của SOP và tên ảnh tham chiếu.
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Tạo key trong Google AI Studio</a>
+        </p>
+      </div>
+
+      <details class="story__options">
+        <summary>Ảnh tham chiếu có sẵn &amp; file mẫu (tùy chọn)</summary>
+        <div class="story__field">
+          <label class="lbl" for="storyRefs">Ảnh nhân vật và ảnh tham chiếu trên máy</label>
+          <input id="storyRefs" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple aria-describedby="storyRefHint" />
+          <p id="storyRefHint" class="hint">Để trống nếu muốn tool tự tạo toàn bộ ảnh ref (Lock Kit) trên Flow.</p>
+        </div>
+        <button id="storyTemplate" class="btn btn--ghost btn--sm story__template" type="button">Tải mẫu .md</button>
+      </details>
+
+      <div class="actions story__actions">
+        <button id="storyAnalyze" class="btn btn--primary" type="button">Phân tích &amp; Xem trước</button>
+        <button id="storyRun" class="btn btn--ghost" type="button" title="Phân tích rồi chạy ngay trên Google Flow">Chạy thẳng</button>
+        <button id="storyStop" class="btn btn--danger" type="button" hidden disabled>Dừng kịch bản</button>
+      </div>
+
+      <p id="storyStatus" class="story__status" role="status" aria-atomic="true"></p>
+
+      <div id="storyDiagBar" class="diagbar" hidden>
+        <span id="storyDiagCount" class="count">0 dòng log</span>
+        <button id="storyDownloadLog" class="btn btn--ghost btn--sm" type="button">📋 Tải log chẩn đoán</button>
+      </div>
+
+      <div id="storyPreview" class="preview" hidden>
+        <div class="preview__head">
+          <div>
+            <h3 id="previewTitle" class="preview__title">Kế hoạch kịch bản</h3>
+            <div id="previewMeta" class="preview__meta"></div>
+          </div>
+        </div>
+
+        <div id="previewWarnings" class="preview__warnings" hidden></div>
+
+        <div id="previewRefsWrap" class="preview__section">
+          <div class="qhead">
+            <span class="lbl">Lock Kit — Ảnh ref sẽ tạo</span>
+            <span id="previewRefsCount" class="count">0 ref</span>
+          </div>
+          <ul id="previewRefs" class="preview__list"></ul>
+        </div>
+
+        <div class="preview__section">
+          <div class="qhead">
+            <span class="lbl">Danh sách cảnh &amp; Ref gắn kèm</span>
+            <span id="previewScenesCount" class="count">0 cảnh</span>
+          </div>
+          <ul id="previewScenes" class="preview__list"></ul>
+        </div>
+
+        <div class="actions preview__actions">
+          <button id="storyExecute" class="btn btn--primary" type="button">▶ Chạy trên Flow</button>
+          <button id="storyExportMd" class="btn btn--ghost" type="button">💾 Tải kế hoạch .md</button>
+        </div>
+      </div>
     </section>
 
     <section class="block grid2">
@@ -56,7 +143,7 @@
     </section>
 
     <p class="hint folder-note">
-      File lưu vào <b>Downloads / [tên trên]</b> theo mốc thời gian (VD: <code>00-02.5_00-04.5.png</code> / <code>.mp4</code>).
+      File lưu vào <b>Downloads / [tên trên]</b> theo mốc thời gian (VD: <code>00-02.5_00-04.5.png</code> / <code>.mp4</code>), ref lưu trong <code>refs/</code>.
     </p>
 
     <section class="block">
@@ -68,12 +155,6 @@
       </div>
       <p class="hint">Giúp tránh bị Google coi là bot. Để 0–0 nếu muốn chạy liền.</p>
     </section>
-
-    <div class="actions">
-      <button id="start" class="btn btn--primary"><span>Bắt đầu</span></button>
-      <button id="restart" class="btn btn--ghost" title="Chạy lại toàn bộ từ prompt đầu tiên">Bắt đầu lại từ đầu</button>
-      <button id="stop" class="btn btn--danger" disabled>Dừng</button>
-    </div>
 
     <div id="tip" class="tip">
       💡 Trước khi chạy: <b>đóng DevTools (F12)</b> trên tab Flow, và <b>để yên thanh vàng</b> "đang gỡ lỗi" khi nó hiện.
@@ -87,6 +168,32 @@
       <div class="pbar"><div id="pfill" class="pfill"></div></div>
       <ul id="queue" class="queue"></ul>
     </section>
+
+    <details class="block manual-box">
+      <summary class="manual-box__summary">
+        <span>Chạy danh sách prompt thủ công</span>
+        <span id="count" class="count">0 prompt</span>
+      </summary>
+      <div class="manual-box__body">
+        <div class="row row--tight">
+          <button id="addPrompt" class="btn btn--primary btn--sm">➕ Thêm prompt</button>
+          <button id="clearAll" class="btn btn--ghost btn--sm">🗑 Xoá hết</button>
+          <button id="copyAll" class="btn btn--ghost btn--sm">📋 Sao chép hết</button>
+          <button id="exportTxt" class="btn btn--ghost btn--sm">💾 Xuất .txt</button>
+          <button id="uploadPrompt" class="btn btn--ghost btn--sm" title="Upload file .txt đã xuất (có cả ảnh tham chiếu)">📤 Upload prompt</button>
+          <input id="uploadFile" type="file" accept=".txt" hidden />
+        </div>
+        <p class="hint">
+          Tick vào prompt để gắn <b>ảnh tham chiếu</b> (không giới hạn số lượng) và sửa nội dung. Bấm vào chữ prompt để sửa lại.
+        </p>
+        <ul id="plist" class="plist"></ul>
+        <div class="actions manual-box__actions">
+          <button id="start" class="btn btn--primary"><span>Bắt đầu</span></button>
+          <button id="restart" class="btn btn--ghost" title="Chạy lại toàn bộ từ prompt đầu tiên">Bắt đầu lại từ đầu</button>
+          <button id="stop" class="btn btn--danger" disabled>Dừng</button>
+        </div>
+      </div>
+    </details>
 
     <!-- Form thêm prompt -->
     <div id="modal" class="modal" hidden>
@@ -133,6 +240,9 @@
       </div>
     </div>
 
+    <script src="story-local.js"></script>
+    <script src="story-gemini.js"></script>
+    <script src="story-planner.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>

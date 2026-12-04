@@ -152,13 +152,15 @@ function isShown(el) {
   return el.getClientRects().length > 0; // dự phòng
 }
 
-function findPromptInput() {
+function findPromptInput({ root = document, visibleOnly = false } = {}) {
   if (CONFIG.promptSelector) {
-    const e = document.querySelector(CONFIG.promptSelector);
-    if (e) return e;
+    const items = [...root.querySelectorAll(CONFIG.promptSelector)];
+    const input = visibleOnly ? items.find(isVisible) : items[0];
+    if (input) return input;
   }
   // Thử lần lượt các "địa chỉ" ổn định của ô prompt Flow (Slate.js)
   const selectors = [
+    "flow-rich-text-editor .ProseMirror[contenteditable]",
     '[data-slate-editor="true"]',
     '[contenteditable="true"][role="textbox"]',
     '[role="textbox"][aria-multiline="true"]',
@@ -168,9 +170,10 @@ function findPromptInput() {
     "textarea",
   ];
   for (const sel of selectors) {
-    const all = [...document.querySelectorAll(sel)];
+    const all = [...root.querySelectorAll(sel)];
     if (!all.length) continue;
-    const shown = all.filter(isShown);
+    const shown = all.filter(visibleOnly ? isVisible : isShown);
+    if (visibleOnly && !shown.length) continue;
     const list = shown.length ? shown : all; // ưu tiên cái đang hiện, không thì lấy đại
     const hint = /create|prompt|imagine|describe|tạo|生成|描述|생성|作成/i;
     const byText = list.find((e) =>
@@ -340,6 +343,8 @@ function findGenerateButton(input) {
     const e = document.querySelector(CONFIG.generateSelector);
     if (e) return e;
   }
+  const generate = findComposerGenerateButton(input?.closest(FLOW_COMPOSER_SELECTOR));
+  if (generate) return generate;
   const buttons = [...document.querySelectorAll('button, [role="button"]')].filter(
     (b) => isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true"
   );
@@ -427,8 +432,237 @@ function clickFully(el) {
 }
 
 // ---------- 3a. Gắn ảnh tham chiếu từ thư viện Flow ----------
+const FLOW_COMPOSER_SELECTOR = "flow-base-prompt-box, flow-prompt-box";
+const FLOW_PICKER_SELECTOR = "flow-add-menu-popover-content";
+const FLOW_CHIP_SELECTOR = "flow-image-ingredient-chip, flow-video-ingredient-chip";
+const FLOW_OPTION_SELECTOR = '[role="radio"], [role="tab"], [role="menuitemradio"], mat-button-toggle';
+const FLOW_GENERATION_TILE_SELECTOR = "flow-grid-tile-container, flow-tile-container, flow-image-tile, flow-video-tile";
+let referenceChipsBefore = new Set();
+const storyUploadNames = new Set();
+let storySubmitAttempt = null;
+
+function elementPoint(el) {
+  const r = el.getBoundingClientRect();
+  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+}
+
+function elementLabel(el) {
+  return [
+    el.getAttribute("aria-label"),
+    el.getAttribute("title"),
+    el.textContent,
+  ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+}
+
+function hasLigature(el, icon) {
+  return [...el.querySelectorAll("mat-icon, .google-symbols, .material-symbols-outlined")]
+    .some((glyph) => glyph.textContent.trim() === icon);
+}
+
+function findComposerGenerateButton(composer) {
+  if (!composer) return null;
+  const buttons = [...composer.querySelectorAll("button")].filter((button) =>
+    isVisible(button) && !isBtnDisabled(button) && button.closest(FLOW_COMPOSER_SELECTOR) === composer
+  );
+  const isLabeled = (button, label) => [button.getAttribute("aria-label"), button.title]
+    .some((text) => label.test(text?.trim() || ""));
+  const labeledArrow = buttons.filter((button) =>
+    hasLigature(button, "arrow_forward") || button.textContent.trim() === "arrow_forward"
+  );
+  return buttons.find((button) => CONFIG.generateSelector && button.matches(CONFIG.generateSelector)) ||
+    buttons.find((button) => isLabeled(button, /^(?:start generat(?:ion|ing)|bắt đầu tạo)$/i)) ||
+    buttons.find((button) => button.classList.contains("generate-icon-button")) ||
+    buttons.find((button) => isLabeled(button, /^(?:generate|create|tạo)$/i)) ||
+    (labeledArrow.length === 1 ? labeledArrow[0] : null);
+}
+
+function normalizeStoryDraft(text) {
+  return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+}
+
+function readStoryDraft(input) {
+  if (!input?.isConnected || !isVisible(input)) return null;
+  if (!input.isContentEditable && typeof input.value !== "string") return null;
+  return normalizeStoryDraft(inputText(input));
+}
+
+function storySubmitUi(prompt, focus) {
+  if (STOP) return { ok: false, stopped: true };
+  const input = findPromptInput({ visibleOnly: true });
+  const composer = input?.closest(FLOW_COMPOSER_SELECTOR) || null;
+  const draft = readStoryDraft(input);
+  const legacy = draft !== null && !composer;
+  const expected = normalizeStoryDraft(prompt);
+  const draftMatched = Boolean(expected) && draft === expected;
+  if (draft === null || (expected && !draftMatched)) {
+    return { ok: false, notFound: true, legacy, draftMatched };
+  }
+  if (draftMatched) {
+    if (storySubmitAttempt?.prompt !== expected) {
+      storySubmitAttempt = { prompt: expected, activated: false, knownTileKeys: null };
+    }
+    storySubmitAttempt.input = input;
+    storySubmitAttempt.composer = composer;
+  }
+
+  const button = findComposerGenerateButton(composer);
+  if (!button) return { ok: false, notFound: true, legacy, draftMatched };
+  if (draftMatched) storySubmitAttempt.button = button;
+  if (focus && draftMatched) button.focus({ preventScroll: true });
+  const focused = focus && draftMatched && document.activeElement === button;
+  const { x, y } = elementPoint(button);
+  const hit = document.elementFromPoint(x, y);
+  const point = button.contains(hit) ? { x, y } : {};
+  return { ok: focused || point.x !== undefined, focused, legacy, draftMatched, ...point };
+}
+
+function trackStorySubmitClick(event) {
+  const attempt = storySubmitAttempt;
+  if (!event.isTrusted || !attempt?.button || attempt.activated) return;
+  const button = attempt.button.isConnected ? attempt.button : findComposerGenerateButton(attempt.composer);
+  if (button && event.composedPath().includes(button) && readStoryAttemptDraft(attempt) === attempt.prompt) {
+    // The click has reached the intended button and Flow has yet to handle it.
+    attempt.knownTileKeys = renderedMediaTileKeys(storyGenerationTileKey);
+    attempt.activated = true;
+  }
+}
+
+function readStoryAttemptDraft(attempt) {
+  const draft = readStoryDraft(attempt.input);
+  if (draft === null && attempt.composer?.isConnected) {
+    const replacement = findPromptInput({ root: attempt.composer, visibleOnly: true });
+    const replacementDraft = readStoryDraft(replacement);
+    if (replacementDraft === attempt.prompt || attempt.activated) return replacementDraft;
+  }
+  return draft;
+}
+
+function storyTileHasPrompt(tile, prompt) {
+  const groups = [tile, ...tile.querySelectorAll('[role="group"]')];
+  return groups.some((group) => {
+    const label = group.getAttribute("aria-label");
+    const labeledBy = group.getAttribute("aria-labelledby")?.trim().split(/\s+/) || [];
+    const namedBy = labeledBy.map((id) => document.getElementById(id)?.textContent).join(" ");
+    return [label, namedBy, group.textContent].some((text) => normalizeStoryDraft(text) === prompt);
+  });
+}
+
+function hasNewStoryGenerationTile(attempt) {
+  return [...document.querySelectorAll(FLOW_GENERATION_TILE_SELECTOR)].some((tile) => {
+    const key = storyGenerationTileKey(tile);
+    return Boolean(key && !attempt.knownTileKeys.has(key) && storyTileHasPrompt(tile, attempt.prompt));
+  });
+}
+
+function storySubmitState(prompt) {
+  const attempt = storySubmitAttempt;
+  if (!attempt || attempt.prompt !== normalizeStoryDraft(prompt)) return { state: "unknown" };
+  const draft = readStoryAttemptDraft(attempt);
+  let state = "unknown";
+  if (attempt.activated && (draft === "" || hasNewStoryGenerationTile(attempt))) state = "accepted";
+  else if (draft === attempt.prompt) state = "pending";
+  else if (draft !== null) state = "changed";
+  return { state, activated: attempt.activated };
+}
+
+function projectUploadButton(step) {
+  if (step === "menu") {
+    const buttons = [...document.querySelectorAll("flow-tile-view-header button, header button")];
+    return buttons.filter(isVisible).find((button) =>
+      /^(?:add media(?: menu)?|thêm nội dung|thêm phương tiện|thêm tệp)$/i.test(
+        button.getAttribute("aria-label") || ""
+      ) || (button.closest("flow-tile-view-header") && hasLigature(button, "add"))
+    );
+  }
+  const buttons = document.querySelectorAll(
+    '.cdk-overlay-pane [role="menuitem"], [role="menu"] [role="menuitem"], [role="menu"] button'
+  );
+  return [...buttons].filter(isVisible).find((button) =>
+    hasLigature(button, "upload") || hasLigature(button, "file_upload") ||
+    /^(?:upload(?: media| files?)?|tải (?:nội dung|tệp|ảnh) lên|tải lên)$/i.test(cleanElementText(button))
+  );
+}
+
+function uploadConsentIsOpen() {
+  return [...document.querySelectorAll("flow-upload-consent-dialog")]
+    .some((dialog) => isVisible(dialog) || isVisible(dialog.closest('[role="dialog"]')));
+}
+
+function getStartFrameSlot() {
+  return [...document.querySelectorAll("flow-ingredient-bar .frame-trigger")]
+    .find((slot) => isVisible(slot) || [...slot.querySelectorAll("button")].some(isVisible)) || null;
+}
+
+function findStartFrameTrigger(input) {
+  const slot = getStartFrameSlot();
+  if (slot) return [...slot.querySelectorAll("button.empty-chip")].find(isVisible) || null;
+  const composer = input?.closest(FLOW_COMPOSER_SELECTOR) || document;
+  return [...composer.querySelectorAll('button, [role="button"]')].filter(isVisible)
+    .find((button) => /^(?:\+\s*)?(?:(?:add )?start(?: frame)?|(?:thêm )?khung hình (?:bắt đầu|đầu)|bắt đầu)$/i
+      .test(cleanElementText(button) || button.getAttribute("aria-label") || "")) || null;
+}
+
+function hasStartFrame() {
+  return !!getStartFrameSlot()?.querySelector(FLOW_CHIP_SELECTOR);
+}
+
+function composerChips() {
+  const modern = [...document.querySelectorAll(
+    `flow-ingredient-bar :is(${FLOW_CHIP_SELECTOR})`
+  )].filter(isVisible);
+  if (modern.length) return modern;
+  const composer = findPromptInput()?.closest(FLOW_COMPOSER_SELECTOR);
+  if (!composer) return [];
+  return [...composer.querySelectorAll(FLOW_CHIP_SELECTOR)].filter(isVisible);
+}
+
+function currentReferenceImages() {
+  return new Set(composerChips().map((chip) => {
+    const image = chip.querySelector("img");
+    return image && (image.getAttribute("data-media-id") || mediaKey(srcKey(image)));
+  }).filter(Boolean));
+}
+
+async function clearStoryReferences() {
+  const chips = composerChips();
+  const before = chips.length;
+  const removals = chips.map((chip) =>
+    [...chip.querySelectorAll("button, mat-icon, .google-symbols")].find((el) =>
+      /^(?:cancel|close|remove|xóa|xoá|gỡ bỏ)$/i.test(el.getAttribute("aria-label") || el.textContent.trim()) ||
+      hasLigature(el, "cancel")
+    )
+  );
+  if (removals.some((el) => !el)) return { ok: false, before, after: before };
+  for (const el of removals) el.click();
+  if (removals.length) await sleep(200);
+  const after = composerChips().length;
+  return { ok: after === 0, before, after };
+}
+
+function findFlowSettingOption(icon) {
+  const options = [...document.querySelectorAll("flow-prompt-box-settings, .cdk-overlay-pane")]
+    .filter(isVisible).flatMap((panel) => [...panel.querySelectorAll(FLOW_OPTION_SELECTOR)]);
+  return options.find((option) => isVisible(option) && hasLigature(option, icon)) || null;
+}
+
+function optionIsSelected(option) {
+  return option.getAttribute("aria-checked") === "true" ||
+    option.getAttribute("aria-selected") === "true" ||
+    option.getAttribute("aria-pressed") === "true" ||
+    option.classList.contains("mat-button-toggle-checked") ||
+    !!option.querySelector('[aria-checked="true"], [aria-pressed="true"]');
+}
+
 // Nút "+" bên trái ô prompt (mở hộp thoại chọn thành phần/ảnh)
 function findRefAddButton(input) {
+  const composer = input?.closest(FLOW_COMPOSER_SELECTOR);
+  const modern = composer && [...composer.querySelectorAll('button, [role="button"]')]
+    .filter(isVisible).find((button) => {
+      const aria = button.getAttribute("aria-label") || "";
+      return /add (?:ingredients?|assets?|images?)(?: to (?:the )?prompt(?: box)?)?|thêm (?:thành phần|ảnh)(?: vào (?:ô )?câu lệnh)?/i.test(aria) ||
+        !!button.closest("flow-ingredient-bar") && hasLigature(button, "add");
+    });
+  if (modern) return modern;
   const ir = input ? input.getBoundingClientRect() : null;
   const btns = [...document.querySelectorAll('button, [role="button"]')].filter(isVisible);
   const plusText = /^(?:add|add_2|add_circle|\+|add_photo_alternate|attach_file)$/i;
@@ -478,7 +712,15 @@ function getVisibleAssetInputs() {
 }
 
 // Tìm container của hộp thoại chọn ảnh dựa trên ô search (hoặc overlay đang mở)
+function findFlowPicker() {
+  return [...document.querySelectorAll(FLOW_PICKER_SELECTOR)].findLast((picker) =>
+    isVisible(picker) || isVisible(picker.closest(".cdk-overlay-pane"))
+  ) || null;
+}
+
 function findAssetContainer() {
+  const picker = findFlowPicker();
+  if (picker) return picker;
   const searchEl = window.__h2dev_flow_asset_search;
   if (searchEl && searchEl.isConnected && isVisible(searchEl)) {
     const dlg = searchEl.closest(
@@ -504,12 +746,23 @@ function findAssetContainer() {
   return overlays.length ? overlays[overlays.length - 1] : null;
 }
 
+function comparableAssetName(value) {
+  return (value || "").normalize("NFC").toLowerCase().trim().replace(/\s+/g, " ")
+    .replace(/\s+(?:image|ảnh|hình ảnh)$/i, "").replace(/\.(?:jpeg|jpg|png|webp|gif|bmp)$/i, "");
+}
+
 // Tìm các thành phần của hộp thoại chọn thành phần
-function findAssetUi(kind, name) {
+function findAssetUi(kind, name, exact) {
   const visIn = (root, sel) => [...(root || document).querySelectorAll(sel)].filter(isVisible);
   const textOf = (el) => (cleanElementText(el) || el.textContent || "").replace(/\s+/g, " ").trim();
 
   if (kind === "search") {
+    const picker = findFlowPicker();
+    const pickerSearch = picker && visIn(picker, "input[type=text], input:not([type]), [role=searchbox]")[0];
+    if (pickerSearch) {
+      window.__h2dev_flow_asset_search = pickerSearch;
+      return pickerSearch;
+    }
     const pre = window.__h2dev_flow_pre_ref_inputs || new Set();
     const promptEd = findPromptInput();
     const allInputs = getVisibleAssetInputs().filter((i) => i !== promptEd);
@@ -555,9 +808,12 @@ function findAssetUi(kind, name) {
   if (kind === "add") {
     const findAddIn = (root) =>
       visIn(root, 'button, [role="button"]').find((b) =>
-        /thêm vào câu lệnh|add to prompt|add to command/i.test(textOf(b))
+        /thêm vào (?:câu lệnh|lời nhắc)|add to prompt|add to command/i.test(textOf(b))
       ) || null;
-    return (container && findAddIn(container)) || findAddIn(document);
+    const detail = container?.querySelector("flow-add-menu-detail-pane");
+    return (detail && (findAddIn(detail) ||
+      visIn(detail, 'button, [role="button"]').find((button) => hasLigature(button, "add")))) ||
+      (container && findAddIn(container)) || (!exact && findAddIn(document));
   }
   if (kind === "menu") {
     const findMenuIn = (root) =>
@@ -572,6 +828,33 @@ function findAssetUi(kind, name) {
     const want = (name || "").toLowerCase().trim();
     if (!want) return null;
     const shortWant = want.length > 25 ? want.slice(0, 25) : want;
+    if (exact) {
+      if (!container) return null;
+      const wanted = comparableAssetName(want);
+      const choices = visIn(
+        container,
+        'button.asset-item, [role="option"], [role="gridcell"], [role="listitem"] button, [role="listitem"]'
+      );
+      const labelsOf = (el) => [
+        textOf(el),
+        el.getAttribute("title"),
+        el.getAttribute("aria-label"),
+        el.querySelector("img")?.getAttribute("alt"),
+      ];
+      const toLeaf = (list) => list.filter((el) => !list.some((other) => other !== el && el.contains(other)));
+      const exactMatches = toLeaf(choices.filter((el) =>
+        labelsOf(el).some((label) => comparableAssetName(label) === wanted)
+      ));
+      if (exactMatches.length === 1) return exactMatches[0];
+      // Với tên tệp tạm duy nhất (flow-ref- / flow-frame-), cho phép khớp chứa nếu chỉ duy nhất 1 thẻ khớp.
+      if (!exactMatches.length && /^flow-(?:ref|frame)-/.test(wanted)) {
+        const stemMatches = toLeaf(choices.filter((el) =>
+          labelsOf(el).some((label) => comparableAssetName(label).includes(wanted))
+        ));
+        if (stemMatches.length === 1) return stemMatches[0];
+      }
+      return null;
+    }
     const labelOf = (el) => {
       const parts = [
         textOf(el),
@@ -612,13 +895,41 @@ function findAssetUi(kind, name) {
   return null;
 }
 
+function assetUiDiagnostics(kind) {
+  const container = findAssetContainer();
+  const visIn = (root, sel) => [...(root || document).querySelectorAll(sel)].filter(isVisible);
+  const label = (el) => (
+    cleanElementText(el) || el.getAttribute("aria-label") || el.getAttribute("title") ||
+    el.querySelector("img")?.getAttribute("alt") || ""
+  ).slice(0, 80);
+  if (kind === "row") {
+    const choices = container
+      ? visIn(container, 'button.asset-item, [role="option"], [role="gridcell"], [role="listitem"], button')
+      : [];
+    return {
+      hasContainer: Boolean(container),
+      containerTag: container?.tagName || "",
+      choiceCount: choices.length,
+      sampleChoices: choices.slice(0, 8).map(label).filter(Boolean),
+    };
+  }
+  if (kind === "search") {
+    return {
+      hasContainer: Boolean(container),
+      containerTag: container?.tagName || "",
+      visibleInputs: getVisibleAssetInputs().length,
+    };
+  }
+  return { hasContainer: Boolean(container), containerTag: container?.tagName || "" };
+}
+
 // ---------- 3b. Tự động chuyển chế độ Ảnh ↔ Video trên thanh prompt ----------
 function cleanElementText(el) {
   if (!el) return "";
   const clone = el.cloneNode(true);
   clone
     .querySelectorAll(
-      '[aria-hidden="true"], .material-icons, .material-symbols, .material-symbols-outlined, .material-symbols-rounded, .google-symbols, svg, i'
+      '[aria-hidden="true"], mat-icon, .material-icons, .material-symbols, .material-symbols-outlined, .material-symbols-rounded, .google-symbols, svg, i'
     )
     .forEach((n) => n.remove());
   return (clone.textContent || "")
@@ -628,7 +939,7 @@ function cleanElementText(el) {
 }
 
 function isVideoModeButtonText(text) {
-  return /\bvideo\b|\bveo\b|\b720p\b|\b1080p\b|\b4k\b|\bgiây\b|\bsec\b/i.test(
+  return /\b(?:video|videocam|veo|omni|720p|1080p|4k|giây|sec)\b/i.test(
     text || ""
   );
 }
@@ -638,6 +949,9 @@ function findModeToggleButton(input) {
     const custom = document.querySelector(CONFIG.modeButtonSelector);
     if (custom && isVisible(custom)) return custom;
   }
+  const composer = input?.closest(FLOW_COMPOSER_SELECTOR);
+  const settings = composer?.querySelector('button.settings-trigger-button, button[aria-label="Settings trigger"]');
+  if (settings && isVisible(settings)) return settings;
   const ir = input ? input.getBoundingClientRect() : null;
   const buttons = [...document.querySelectorAll('button, [role="button"]')].filter(
     (b) => isVisible(b)
@@ -674,6 +988,8 @@ function findModeToggleButton(input) {
 }
 
 function findModeOptionInPopover(targetMode, triggerBtn) {
+  const modernOption = findFlowSettingOption(targetMode === "video" ? "videocam" : "image");
+  if (modernOption) return modernOption;
   const candidates = [
     ...document.querySelectorAll(
       '[role="tab"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="radio"], button, [role="button"], label'
@@ -880,7 +1196,15 @@ function getAllLargeImages() {
 function getCompletedImages() {
   const videos = [...document.querySelectorAll("video")];
   for (const video of videos) registerVideoCard(video);
-  return getAllLargeImages().filter((img) => !isInsideVideoCard(img, videos));
+  return getAllLargeImages().filter((img) => !isInsideVideoCard(img, videos) && !isStoryUpload(img));
+}
+
+function isStoryUpload(img) {
+  if (!storyUploadNames.size) return false;
+  const tile = img.closest("flow-grid-tile-container, flow-image-tile[aria-label]") ||
+    img.closest('[data-media-id]');
+  const labels = [tile?.getAttribute("aria-label"), tile?.getAttribute("title"), img.getAttribute("alt")];
+  return labels.some((label) => storyUploadNames.has(comparableAssetName(label)));
 }
 
 function getCompletedVideos() {
@@ -896,13 +1220,23 @@ function getCompletedVideos() {
   });
 }
 
-function snapshotImages(seenImages) {
-  const elements = new WeakMap();
+function storyGenerationTileKey(tile) {
+  const tileId = tile.closest("[data-tile-id]")?.getAttribute("data-tile-id");
+  return tileId ? `tile:${tileId}` : mediaTileKey(tile);
+}
+
+function renderedMediaTileKeys(keyOf = mediaTileKey) {
   const tileKeys = new Set();
   for (const tile of document.querySelectorAll(MEDIA_TILE_ID_SELECTOR)) {
-    const key = mediaTileKey(tile);
+    const key = keyOf(tile);
     if (key) tileKeys.add(key);
   }
+  return tileKeys;
+}
+
+function snapshotImages(seenImages) {
+  const elements = new WeakMap();
+  const tileKeys = renderedMediaTileKeys();
   // Ảnh cũ có thể chưa tải xong hoặc được đổi URL sau khi gửi prompt.
   for (const img of document.querySelectorAll("img")) {
     elements.set(img, mediaTileKey(img));
@@ -962,7 +1296,7 @@ function pageShowsFailure() {
 }
 const MAX_FAILURE_PAUSE_MS = 30 * 60 * 1000;
 
-async function waitForNewImage(seenImages, baseline) {
+async function waitForNewImage(seenImages, baseline, pauseOnFailure = true) {
   const start = Date.now();
   let pausedMs = 0;
   let lastTick = start;
@@ -972,7 +1306,7 @@ async function waitForNewImage(seenImages, baseline) {
     if (STOP) return { stopped: true };
     // Khi Flow báo lỗi: không tính vào thời gian chờ để người dùng kịp bấm tải lại trên Flow
     const nowTick = Date.now();
-    if (pausedMs < MAX_FAILURE_PAUSE_MS && pageShowsFailure()) {
+    if (pauseOnFailure && pausedMs < MAX_FAILURE_PAUSE_MS && pageShowsFailure()) {
       pausedMs += nowTick - lastTick;
       lastTick = nowTick;
       console.log("[h2dev_flow] ⚠ Flow đang báo lỗi — tạm dừng đếm giờ, chờ bạn bấm tải lại...");
@@ -1006,7 +1340,7 @@ async function waitForNewImage(seenImages, baseline) {
   return { timeout: true };
 }
 
-async function waitForNewVideo(seenVideos, seenImages) {
+async function waitForNewVideo(seenVideos, seenImages, pauseOnFailure = true) {
   const start = Date.now();
   const imgSeen = seenImages || getSeenImages();
   const hovered = new WeakSet();
@@ -1017,7 +1351,7 @@ async function waitForNewVideo(seenVideos, seenImages) {
   while (Date.now() - start - pausedMs < CONFIG.maxWaitVideoMs) {
     if (STOP) return { stopped: true };
     const nowTick = Date.now();
-    if (pausedMs < MAX_FAILURE_PAUSE_MS && pageShowsFailure()) {
+    if (pauseOnFailure && pausedMs < MAX_FAILURE_PAUSE_MS && pageShowsFailure()) {
       pausedMs += nowTick - lastTick;
       lastTick = nowTick;
       console.log("[h2dev_flow] ⚠ Flow đang báo lỗi — tạm dừng đếm giờ, chờ bạn bấm tải lại...");
@@ -1134,6 +1468,7 @@ async function runOne(prompt) {
 // ---------- 7. Đổi ảnh/video sang dataURL (dùng cho blob:) ----------
 async function toDataUrl(url) {
   const res = await fetch(url);
+  if (!res.ok) throw new Error(`Không đọc được tệp từ Flow (HTTP ${res.status})`);
   const blob = await res.blob();
   const dataUrl = await new Promise((resolve, reject) => {
     const fr = new FileReader();
@@ -1148,6 +1483,7 @@ async function toDataUrl(url) {
 // Chống đăng ký listener 2 lần (khi vừa tiêm khai báo vừa tiêm tay)
 if (!window.__H2DEV_FLOW_LISTENER__) {
   window.__H2DEV_FLOW_LISTENER__ = true;
+  document.addEventListener("click", trackStorySubmitClick, true);
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.type) return;
@@ -1163,6 +1499,7 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
 
     if (msg.type === "STOP") {
       STOP = true;
+      storySubmitAttempt = null;
       sendResponse({ ok: true });
       return;
     }
@@ -1170,13 +1507,89 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
     // Khởi tạo bộ nhớ đã thấy cho 1 phiên chạy mới (tránh tải trùng media cũ khi DOM unmount/remount)
     if (msg.type === "RESET_RUN") {
       STOP = false;
+      storySubmitAttempt = null;
       window.__h2dev_flow_seen_images = new Set();
       window.__h2dev_flow_seen_videos = new Set();
       videoCards = new WeakMap();
       videoTileKeys.clear();
       videoPosters.clear();
+      storyUploadNames.clear();
       preSubmitImages = snapshotCurrentMedia();
       sendResponse({ ok: true });
+      return;
+    }
+
+    if (msg.type === "GET_PROJECT_UPLOAD") {
+      if (uploadConsentIsOpen()) {
+        sendResponse({ ok: false, error: "Hãy xác nhận yêu cầu tải ảnh của Google Flow để tiếp tục." });
+        return;
+      }
+      if (msg.step === "consent") {
+        if (typeof msg.uploadedName === "string" && msg.uploadedName.trim()) {
+          storyUploadNames.add(comparableAssetName(msg.uploadedName));
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+      (async () => {
+        if (msg.step === "menu") {
+          const viewport = document.querySelector(".page-container cdk-virtual-scroll-viewport");
+          if (viewport?.scrollTop) {
+            viewport.scrollTop = 0;
+            await sleep(180);
+          }
+        }
+        const control = projectUploadButton(msg.step);
+        sendResponse(control ? elementPoint(control) : { ok: false, notFound: true });
+      })().catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
+    }
+
+    if (msg.type === "STORY_FRAME_UI") {
+      if (msg.kind === "attached") {
+        sendResponse({ ok: hasStartFrame() });
+        return;
+      }
+      const control = msg.kind === "settings"
+        ? findModeToggleButton(findPromptInput())
+        : findFlowSettingOption("crop_free") || [...document.querySelectorAll(FLOW_OPTION_SELECTOR)]
+          .filter(isVisible).find((option) => /^(?:frames(?: to video)?|khung hình)$/i.test(cleanElementText(option)));
+      if (control) {
+        sendResponse({ ...elementPoint(control), alreadyMatched: msg.kind === "frames" && optionIsSelected(control) });
+      } else {
+        sendResponse({ ok: false, notFound: true });
+      }
+      return;
+    }
+
+    if (msg.type === "STORY_CLEAR_REFS") {
+      clearStoryReferences()
+        .then((res) => sendResponse(res.ok ? res : { ...res, error: "Không xóa được ảnh tham chiếu cũ khỏi ô prompt." }))
+        .catch((e) => sendResponse({ ok: false, error: String(e) }));
+      return true;
+    }
+
+    if (msg.type === "STORY_REF_STATE") {
+      const chips = composerChips();
+      sendResponse({
+        ok: true,
+        count: chips.length,
+        startFrame: hasStartFrame(),
+        chips: chips.map((chip) => {
+          const img = chip.querySelector("img");
+          return img?.getAttribute("alt") || img?.getAttribute("data-media-id") || cleanElementText(chip) || chip.tagName;
+        }),
+      });
+      return;
+    }
+
+    if (msg.type === "STORY_SUBMIT_UI") {
+      sendResponse(storySubmitUi(msg.prompt, msg.focus === true));
+      return;
+    }
+
+    if (msg.type === "STORY_SUBMIT_STATE") {
+      sendResponse(storySubmitState(msg.prompt));
       return;
     }
 
@@ -1185,7 +1598,12 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
       (async () => {
         try {
           const input = await wakePromptBox();
-          const btn = findRefAddButton(input);
+          if (uploadConsentIsOpen()) {
+            sendResponse({ ok: false, error: "Hãy xác nhận yêu cầu tải ảnh của Google Flow để tiếp tục." });
+            return;
+          }
+          const isFrame = msg.target === "start-frame";
+          const btn = isFrame ? findStartFrameTrigger(input) : findRefAddButton(input);
           if (!btn) {
             sendResponse({ ok: false, notFound: true });
             return;
@@ -1193,12 +1611,8 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
           // Ghi nhận các ô input đã có sẵn trước khi bấm "+" để nhận diện chính xác ô tìm kiếm mới mở
           window.__h2dev_flow_pre_ref_inputs = new Set(getVisibleAssetInputs());
           window.__h2dev_flow_asset_search = null;
-          const r = btn.getBoundingClientRect();
-          sendResponse({
-            ok: true,
-            x: Math.round(r.left + r.width / 2),
-            y: Math.round(r.top + r.height / 2),
-          });
+          referenceChipsBefore = currentReferenceImages();
+          sendResponse(elementPoint(btn));
         } catch (e) {
           sendResponse({ ok: false, error: String(e) });
         }
@@ -1209,17 +1623,17 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
     // Toạ độ các phần tử trong hộp thoại chọn thành phần (search / row / add / menu)
     if (msg.type === "GET_ASSET_UI") {
       try {
-        const el = findAssetUi(msg.kind, msg.name);
-        if (!el) {
-          sendResponse({ ok: false, notFound: true });
+        if (msg.kind === "attached") {
+          const added = [...currentReferenceImages()].some((key) => !referenceChipsBefore.has(key));
+          sendResponse({ ok: added });
           return;
         }
-        const r = el.getBoundingClientRect();
-        sendResponse({
-          ok: true,
-          x: Math.round(r.left + r.width / 2),
-          y: Math.round(r.top + r.height / 2),
-        });
+        const el = findAssetUi(msg.kind, msg.name, msg.exact);
+        if (!el) {
+          sendResponse({ ok: false, notFound: true, debug: assetUiDiagnostics(msg.kind) });
+          return;
+        }
+        sendResponse(elementPoint(el));
       } catch (e) {
         sendResponse({ ok: false, error: String(e) });
       }
@@ -1236,22 +1650,21 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
             sendResponse({ ok: false, notFound: true });
             return;
           }
-          const txt = ((btn.getAttribute("aria-label") || "") + " " + (btn.textContent || "")).trim();
+          const txt = elementLabel(btn);
           const isVideo = isVideoModeButtonText(txt);
           const targetMode = msg.mediaType === "video" ? "video" : "image";
-          if ((targetMode === "video" && isVideo) || (targetMode === "image" && !isVideo)) {
+          const inspectSettings = btn.matches("button.settings-trigger-button") &&
+            !isVideo && !/nano\s*banana|imagen|\bimage\b|hình ảnh/i.test(txt);
+          if (!inspectSettings && ((targetMode === "video" && isVideo) || (targetMode === "image" && !isVideo))) {
             console.log(`[h2dev_flow] ✓ Đã ở sẵn chế độ ${targetMode.toUpperCase()} (${txt.slice(0, 40)})`);
             sendResponse({ ok: true, alreadyMatched: true });
             return;
           }
-          const r = btn.getBoundingClientRect();
           window.__h2dev_flow_mode_btn = btn;
           console.log(`[h2dev_flow] Cần chuyển sang ${targetMode.toUpperCase()} (hiện tại: ${txt.slice(0, 40)})`);
           sendResponse({
-            ok: true,
+            ...elementPoint(btn),
             needSwitch: true,
-            x: Math.round(r.left + r.width / 2),
-            y: Math.round(r.top + r.height / 2),
           });
         } catch (e) {
           sendResponse({ ok: false, error: String(e) });
@@ -1270,13 +1683,8 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
           sendResponse({ ok: false, notFound: true });
           return;
         }
-        const r = opt.getBoundingClientRect();
         console.log(`[h2dev_flow] ✓ Tìm thấy tab ${targetMode.toUpperCase()}:`, cleanElementText(opt));
-        sendResponse({
-          ok: true,
-          x: Math.round(r.left + r.width / 2),
-          y: Math.round(r.top + r.height / 2),
-        });
+        sendResponse({ ...elementPoint(opt), alreadyMatched: optionIsSelected(opt) });
       } catch (e) {
         sendResponse({ ok: false, error: String(e) });
       }
@@ -1287,6 +1695,7 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
     // và cộng dồn ảnh/video hiện có vào bộ nhớ đã thấy để không bao giờ tải lại file cũ.
     if (msg.type === "GET_BOX") {
       STOP = false;
+      storySubmitAttempt = null;
       (async () => {
         try {
           const input = await wakePromptBox();
@@ -1313,8 +1722,8 @@ if (!window.__H2DEV_FLOW_LISTENER__) {
       const mediaType = msg.mediaType === "video" ? "video" : "image";
       const waiter =
         mediaType === "video"
-          ? waitForNewVideo(getSeenVideos(), getSeenImages())
-          : waitForNewImage(getSeenImages(), preSubmitImages);
+          ? waitForNewVideo(getSeenVideos(), getSeenImages(), msg.pauseOnFailure !== false)
+          : waitForNewImage(getSeenImages(), preSubmitImages, msg.pauseOnFailure !== false);
       waiter
         .then((res) => {
           if (res.stopped) sendResponse({ ok: false, stopped: true });

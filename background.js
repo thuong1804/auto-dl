@@ -102,6 +102,11 @@ async function debugTypeAndSubmit(tabId, x, y, prompt) {
   await wait(250);
 
   // 4) Enter để gửi (key thật)
+  await debugEnter(tabId);
+}
+
+async function debugEnter(tabId) {
+  await ensureAttached(tabId);
   await sendCmd(tabId, "Input.dispatchKeyEvent", {
     type: "rawKeyDown", key: "Enter", code: "Enter",
     windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
@@ -159,11 +164,83 @@ async function debugEscape(tabId) {
   });
 }
 
+// Điền các ảnh đã chọn trong side panel vào đúng ô upload mà Flow mở.
+async function debugUpload(tabId, x, y, files) {
+  const url = new URL((await chrome.tabs.get(tabId)).url);
+  if (url.protocol !== "https:" ||
+      !(url.hostname === "flow.google.com" ||
+        (url.hostname === "labs.google" && /\/tools\/flow(?:\/|$)/.test(url.pathname)))) {
+    throw new Error("Tab hiện tại không phải Google Flow");
+  }
+  if (!Array.isArray(files) || files.length === 0 ||
+      files.some(({ name, dataUrl }) => typeof name !== "string" || !name ||
+        typeof dataUrl !== "string" || !/^data:image\/(?:jpeg|png|webp|gif|bmp);base64,/i.test(dataUrl))) {
+    throw new Error("Ảnh tải lên không hợp lệ");
+  }
+
+  await ensureAttached(tabId);
+  let receiveChooser;
+  const chooser = new Promise((resolve) => { receiveChooser = resolve; });
+  const onEvent = (source, method, params) => {
+    if (source.tabId === tabId && method === "Page.fileChooserOpened") receiveChooser(params);
+  };
+  chrome.debugger.onEvent.addListener(onEvent);
+  let timeout;
+  let objectId;
+  try {
+    await sendCmd(tabId, "Page.enable");
+    await sendCmd(tabId, "Page.setInterceptFileChooserDialog", { enabled: true });
+    timeout = setTimeout(() => receiveChooser(null), 6000);
+    const [input] = await Promise.all([chooser, debugClick(tabId, x, y)]);
+    if (!input?.backendNodeId) throw new Error("Flow chưa mở ô chọn ảnh tải lên");
+    if (files.length > 1 && input.mode === "selectSingle") {
+      throw new Error("Ô chọn ảnh của Flow chỉ nhận một tệp");
+    }
+
+    const node = await sendCmd(tabId, "DOM.resolveNode", { backendNodeId: input.backendNodeId });
+    objectId = node.object.objectId;
+    const result = await sendCmd(tabId, "Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: function fillFlowUpload(images) {
+        if (!(this instanceof HTMLInputElement) || this.type !== "file") return false;
+        const transfer = new DataTransfer();
+        for (const { name, dataUrl } of images) {
+          const comma = dataUrl.indexOf(",");
+          const mimeType = dataUrl.slice(5, comma).split(";")[0];
+          const bytes = Uint8Array.from(atob(dataUrl.slice(comma + 1)), (char) => char.charCodeAt(0));
+          transfer.items.add(new File([bytes], name, { type: mimeType }));
+        }
+        this.files = transfer.files;
+        this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        this.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      }.toString(),
+      arguments: [{ value: files }],
+      returnByValue: true,
+    });
+    if (result.exceptionDetails || result.result?.value !== true) {
+      throw new Error("Flow không nhận tệp ảnh được chọn");
+    }
+  } finally {
+    clearTimeout(timeout);
+    chrome.debugger.onEvent.removeListener(onEvent);
+    await sendCmd(tabId, "Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => {});
+    if (objectId) await sendCmd(tabId, "Runtime.releaseObject", { objectId }).catch(() => {});
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
 
   if (msg.type === "DEBUG_SUBMIT") {
     debugTypeAndSubmit(msg.tabId, msg.x, msg.y, msg.prompt)
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+    return true;
+  }
+
+  if (msg.type === "DEBUG_ENTER") {
+    debugEnter(msg.tabId)
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
     return true;
@@ -185,6 +262,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "DEBUG_ESCAPE") {
     debugEscape(msg.tabId)
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+    return true;
+  }
+
+  if (msg.type === "DEBUG_UPLOAD") {
+    debugUpload(msg.tabId, msg.x, msg.y, msg.files)
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
     return true;

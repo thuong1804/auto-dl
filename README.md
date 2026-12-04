@@ -29,17 +29,36 @@ Extension Chrome (mã nguồn mở, miễn phí) giúp nạp hàng loạt prompt
 
 ## 2. Cách dùng
 
-1. Mở một project trên **Google Flow** (`flow.google.com` (hoặc miền cũ `labs.google/fx/tools/flow`)).
-2. Bấm icon ⚡ để mở **side panel** bên phải.
-3. Đợi dòng trạng thái hiện **"Đã kết nối với Google Flow"** (xanh).
-4. Dán prompt vào ô — **mỗi dòng một prompt** (hoặc bấm *Tải file .txt*).
-5. Chọn thư mục lưu, bật/tắt đánh số, đặt thời gian nghỉ ngẫu nhiên.
-6. Bấm **Bắt đầu**. Tool sẽ chạy lần lượt: gõ prompt → bấm tạo → đợi xong → tải ảnh → nghỉ → prompt tiếp theo.
-7. Muốn ngừng giữa chừng thì bấm **Dừng**.
+Mở một dự án trên **Google Flow**, rồi bấm biểu tượng ⚡ để mở bảng điều khiển bên. Giữ bảng mở trong khi chạy. Bấm **Dừng** nếu cần ngừng hàng đợi.
 
-Ảnh tải về nằm trong: `Thư-mục-Downloads / [tên thư mục bạn đặt] / 001_prompt.png`
+### Tạo tự động từ kịch bản gốc
 
-> Giữ side panel **mở** trong suốt quá trình chạy. Đóng panel là dừng hàng đợi.
+1. Dán câu chuyện vào ô **Kịch bản**.
+2. Bấm **Tạo tự động**.
+
+Tiện ích lập kế hoạch cảnh từ kịch bản và tải ảnh, video từ Flow. Ảnh tham chiếu tự tạo được lưu trong thư mục con `refs`. Khi bạn chỉ nhập văn bản gốc, tiện ích lưu thêm kế hoạch `.md` trong thư mục tải xuống để dùng lại.
+
+Cảnh `[IMAGE]` tải một ảnh. Cảnh `[VIDEO - Image-to-Video]` tạo ảnh tĩnh, dùng ảnh đó làm khung hình đầu, rồi tải cả ảnh và video. Hàng đợi hiển thị tiến độ từng lượt tạo. Mốc thời gian trong tên tệp giúp ghép cảnh trên timeline.
+
+Mặc định, tiện ích dùng Gemini Nano trên máy để lập kế hoạch từ văn bản tự do. Lần đầu Chrome có thể cần tải mô hình. Panel hiển thị tiến độ tải và có nút **Dừng kịch bản** trong lúc chờ. [Yêu cầu của Chrome](https://developer.chrome.com/docs/ai/prompt-api)
+
+### Lập kế hoạch bằng Gemini API
+
+Chọn **Gemini API (dùng key)** trong **Chế độ lập kế hoạch**, dán key vào bảng điều khiển rồi bấm **Tạo tự động**. Key được giữ trong bảng điều khiển đang mở. [Tạo key trong Google AI Studio](https://aistudio.google.com/apikey)
+
+Trong chế độ này, kịch bản, phần SOP dùng để lập cảnh và tên ảnh tham chiếu được gửi tới Gemini. Lượt gọi sử dụng hạn mức của dự án API. Google Flow tiếp tục tạo ảnh và video theo kế hoạch. [Tài liệu về Gemini API key](https://ai.google.dev/gemini-api/docs/api-key)
+
+Extension dùng Gemini 3.5 Flash-Lite để lập kế hoạch. Khi Google trả HTTP 503, extension thử một lần với Gemini 3.8 Flash.
+
+### Dùng Markdown hoặc ảnh có sẵn
+
+- Mở **Dùng Markdown hoặc ảnh có sẵn** để chọn SOP riêng hoặc kịch bản đã chia cảnh. Với tệp chỉ chứa SOP, dán nội dung vào ô **Kịch bản** hoặc thêm mục `## Câu chuyện` trong tệp. Tiện ích tự tạo ảnh tham chiếu khi bạn để trống ô chọn ảnh.
+- Dùng [mẫu kịch bản](story-template.md) hoặc các khối prompt có mốc thời gian của SOP. Khai báo ảnh đã chọn bằng tên tệp, chẳng hạn `![Linh](Linh.png)`. Ghi `[ref 1: Tên ảnh]` hoặc `![Linh](flow:Tên ảnh)` để dùng ảnh trong thư viện Flow.
+- Tiện ích tải ảnh PNG, JPEG hoặc WebP lên dự án Flow khi cảnh cần dùng. Nếu Flow hiện yêu cầu xác nhận tải ảnh lần đầu, hoàn thành bước xác nhận trên trang để tiếp tục.
+
+### Chạy danh sách prompt thủ công
+
+Trong **Danh sách prompt**, bấm **Thêm prompt** để dán nội dung hoặc **Upload prompt** để nhập tệp `.txt`. Đặt thư mục tải xuống và thời gian nghỉ nếu cần, rồi bấm **Bắt đầu**. Tiện ích gửi từng prompt đến Flow và tải kết quả về.
 
 ---
 
